@@ -109,7 +109,6 @@ class ScriptedSubagentProvider implements SubagentProvider {
     return Promise.resolve({
       // 本地一-shot run 的 id 惯例上就是子会话 id；这里没有子会话，所以用 parent 派生一个稳定值。
       id: SessionId(`scripted-subagent:${request.parent.id}`),
-      localAgent: undefined,
       result: Promise.resolve(result),
       dispose: () => Promise.resolve(),
     })

@@ -5,23 +5,32 @@ import type { Agent, AgentOptions } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { PtcBindingFunction } from '@deepseek-ai/dsh-ptc-runtime'
 import type { SessionId } from '@deepseek-ai/dsh-session'
-import type { SubagentResult, SubagentRun, SubagentRuntime, SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
+import type {
+  SubagentActivation,
+  SubagentActivationSpec,
+  SubagentResult,
+  SubagentRuntime,
+} from '@deepseek-ai/dsh-subagent'
 import { createSubagentBindings } from '../host/subagent-binding.ts'
 import type { SubagentModelSelection } from '../host/subagent-binding.ts'
 
-/** 一次脚本化 `start` 收到的请求摘录；归属、prompt 与显式路由断言比对的就是这几项。 */
+/** 一次脚本化 `startActivation` 收到的请求摘录；归属、prompt、交付策略与显式路由断言比对的就是这几项。 */
 interface StartRecord {
   readonly provider: string
+  /** 派发标签；程序只给 prompt，所以它是从 prompt 首行折出来的。 */
+  readonly label: string
   readonly prompt: ContentBlock[]
   readonly parent: Agent
   readonly signal: AbortSignal
+  /** 子 agent 结果的交付策略；引擎只能选 `'caller'`。 */
+  readonly delivery: 'parent' | 'caller'
   /** 请求里的 `agentOptions`；程序没显式指定路由时缺席。 */
   readonly agentOptions: AgentOptions | undefined
   /** 键**是否在场**：省略与显式 `undefined` 是两回事，继承语义靠的是省略。 */
   readonly hasAgentOptions: boolean
 }
 
-/** 脚本化子 agent 执行缝：记录每次 `start`，返回给定的 run。 */
+/** 脚本化子 agent 执行缝：记录每次 `startActivation`，返回给定的 activation。 */
 interface FakeSubagents {
   readonly runtime: SubagentRuntime
   readonly starts: StartRecord[]
@@ -31,15 +40,17 @@ interface FakeSubagents {
 const PARENT = { id: 'scripted-parent' } as unknown as Agent
 
 /**
- * 建一个最小 `SubagentRun`。
- * @param result - `run.result` 交回的结果。
+ * 建一个最小 `SubagentActivation`。
+ * @param result - `activation.result` 交回的结果。
  * @param dispose - 清理实现；缺省为空操作。
  * @returns 只带 binding 真正会读的三项。
  */
-function runOf(result: SubagentResult, dispose: () => Promise<void> = () => Promise.resolve()): SubagentRun {
+function activationOf(
+  result: SubagentResult,
+  dispose: () => Promise<void> = () => Promise.resolve(),
+): SubagentActivation {
   return {
-    id: 'scripted-child' as unknown as SessionId,
-    localAgent: undefined,
+    childId: 'scripted-child' as unknown as SessionId,
     result: Promise.resolve(result),
     dispose,
   }
@@ -47,20 +58,22 @@ function runOf(result: SubagentResult, dispose: () => Promise<void> = () => Prom
 
 /**
  * 建一个脚本化的 `ctx.subagents` 替身：只实现 binding 用到的那一个方法。
- * @param next - 每次 `start` 交回的 run。
- * @returns 替身与它记录的 start 列表。
+ * @param next - 每次 `startActivation` 交回的 activation。
+ * @returns 替身与它记录的派发列表。
  */
-function scriptedSubagents(next: (record: StartRecord) => SubagentRun): FakeSubagents {
+function scriptedSubagents(next: (record: StartRecord) => SubagentActivation): FakeSubagents {
   const starts: StartRecord[] = []
   const runtime = {
-    start(provider: string, request: SubagentStartRequest): Promise<SubagentRun> {
+    startActivation(spec: SubagentActivationSpec): Promise<SubagentActivation> {
       const record: StartRecord = {
-        provider,
-        prompt: request.prompt,
-        parent: request.parent,
-        signal: request.signal,
-        agentOptions: request.agentOptions,
-        hasAgentOptions: Object.hasOwn(request, 'agentOptions'),
+        provider: spec.provider,
+        label: spec.label,
+        prompt: spec.request.prompt,
+        parent: spec.request.parent,
+        signal: spec.signal,
+        delivery: spec.delivery,
+        agentOptions: spec.request.agentOptions,
+        hasAgentOptions: Object.hasOwn(spec.request, 'agentOptions'),
       }
       starts.push(record)
       return Promise.resolve(next(record))
@@ -152,7 +165,7 @@ async function failureOf(
 
 /** 正常完成：文本块按序拼接，非文本块不进返回值。 */
 test('正常完成时返回子 agent 的最终文本', async () => {
-  const fake = scriptedSubagents(() => runOf({
+  const fake = scriptedSubagents(() => activationOf({
     output: [
       { type: 'text', text: '前半' },
       { type: 'reasoning', text: '不进文本' },
@@ -164,15 +177,40 @@ test('正常完成时返回子 agent 的最终文本', async () => {
   assert.equal(fake.starts.length, 1)
 })
 
-/** 归属与路由都是入参：`start` 收到的 provider 名和 parent 逐字来自装配方。 */
+/** 归属与路由都是入参：`startActivation` 收到的 provider 名和 parent 逐字来自装配方。 */
 test('provider 名与父 agent 原样透传', async () => {
-  const fake = scriptedSubagents(() => runOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
+  const fake = scriptedSubagents(() => activationOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
   await dispatch(bindingsFor({ subagents: fake.runtime }), 'p')
   const start = fake.starts[0]
   assert.ok(start !== undefined)
   assert.equal(start.provider, 'scripted', 'the configured provider name must reach ctx.subagents')
   assert.equal(start.parent, PARENT, 'the initiating agent must be the one and only parent')
   assert.deepEqual(start.prompt, [{ type: 'text', text: 'p' }])
+})
+
+/**
+ * 交付策略只能是 `'caller'`。`'parent'` 会把子 agent 的结果通知给发起的主 agent，而
+ * design.md §5.1 / §6.4 排除的正是它：结果只经 PTC 控制通道回程序，`report` 是唯一的内容通道。
+ * 这个入参在上游是必填的，所以必须钉住——改成 `'parent'` 不会有任何类型错误，只会静默多唤醒
+ * 主 agent 一次。
+ */
+test('派发用 caller 交付，主 agent 不会被通知', async () => {
+  const fake = scriptedSubagents(() => activationOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
+  await dispatch(bindingsFor({ subagents: fake.runtime }), 'p')
+  assert.equal(fake.starts[0]?.delivery, 'caller')
+})
+
+/**
+ * 派发标签取 prompt 首行（与 job 标签同源，见 `host/label.ts`）：程序只给 prompt，没有
+ * `tool-subagent` 那种模型写的 description 可用；上游要求这个字段非空。
+ */
+test('派发标签取 prompt 首行，整段空白时回落到原语名', async () => {
+  const fake = scriptedSubagents(() => activationOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
+  const bindings = bindingsFor({ subagents: fake.runtime })
+  await dispatch(bindings, '\n\nreview this diff\nand then summarize')
+  assert.equal(fake.starts[0]?.label, 'review this diff')
+  await dispatch(bindings, '   \t\n  ')
+  assert.equal(fake.starts[1]?.label, 'dispatchsubagent')
 })
 
 // ---- 阶段 8：按调用指定子 agent 模型 ------------------------------------------
@@ -183,7 +221,7 @@ test('provider 名与父 agent 原样透传', async () => {
  * 显式传一个 `undefined` 也会走到同一支，但"键在场"本身是可观察的差别，所以钉住它。
  */
 test('不填路由时请求里没有 agentOptions 这一个键', async () => {
-  const fake = scriptedSubagents(() => runOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
+  const fake = scriptedSubagents(() => activationOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
   await dispatch(bindingsFor({ subagents: fake.runtime, modelSelection: selectionOf([ROUTE]) }), 'p')
   const start = fake.starts[0]
   assert.ok(start !== undefined)
@@ -194,7 +232,7 @@ test('不填路由时请求里没有 agentOptions 这一个键', async () => {
 /** 命中的 route 逐字转发成 `agentOptions`，而 prompt / parent / signal 一个都不变。 */
 test('合法 route 转发成 agentOptions，其余入参一字不变', async () => {
   const controller = new AbortController()
-  const fake = scriptedSubagents(() => runOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
+  const fake = scriptedSubagents(() => activationOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
   const bindings = bindingsFor({
     subagents: fake.runtime,
     signal: controller.signal,
@@ -216,7 +254,7 @@ test('合法 route 转发成 agentOptions，其余入参一字不变', async () 
  * 回落成"父 provider 下的 X 模型"会把失败推到一个程序看不见的地方。
  */
 test('只给 model 抛，措辞与 list_subagent_models 一致', async () => {
-  const fake = scriptedSubagents(() => runOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
+  const fake = scriptedSubagents(() => activationOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
   const failure = await failureOf(
     bindingsFor({ subagents: fake.runtime, modelSelection: selectionOf([ROUTE]) }),
     'p',
@@ -231,7 +269,7 @@ test('只给 model 抛，措辞与 list_subagent_models 一致', async () => {
 
 /** 只给 `provider` 同待遇：两个都给，或者都不给（phase8-plan §10 Q2 的裁决）。 */
 test('只给 provider 抛，且不产生 start', async () => {
-  const fake = scriptedSubagents(() => runOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
+  const fake = scriptedSubagents(() => activationOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
   const failure = await failureOf(
     bindingsFor({ subagents: fake.runtime, modelSelection: selectionOf([ROUTE]) }),
     'p',
@@ -246,7 +284,7 @@ test('只给 provider 抛，且不产生 start', async () => {
 
 /** 没命中的 route 抛，消息里**列出可用 route**——只被告知"不行"的模型改不动自己的调用。 */
 test('route 不在清单里时抛，且消息列出可用 route', async () => {
-  const fake = scriptedSubagents(() => runOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
+  const fake = scriptedSubagents(() => activationOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
   const failure = await failureOf(
     bindingsFor({ subagents: fake.runtime, modelSelection: selectionOf([ROUTE]) }),
     'p',
@@ -268,7 +306,7 @@ test('策略缺席 / 未开启 / 空清单都拒绝显式指定', async () => {
     { label: 'empty', accessor: selectionOf([]) },
   ]
   for (const { label, accessor } of cases) {
-    const fake = scriptedSubagents(() => runOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
+    const fake = scriptedSubagents(() => activationOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
     const failure = await failureOf(
       bindingsFor({ subagents: fake.runtime, modelSelection: accessor }),
       'p',
@@ -281,7 +319,7 @@ test('策略缺席 / 未开启 / 空清单都拒绝显式指定', async () => {
 
 /** 策略是每次调用现读的访问器：run 期间的策略变化立刻生效（phase8-plan §9 R2 的差异）。 */
 test('策略每次调用现读，改掉之后同一次 run 内的下一次派发按新策略判', async () => {
-  const fake = scriptedSubagents(() => runOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
+  const fake = scriptedSubagents(() => activationOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
   let selection: SubagentModelSelection | undefined = { enabled: true, allowedModels: [ROUTE] }
   const bindings = bindingsFor({ subagents: fake.runtime, modelSelection: () => selection })
   await dispatch(bindings, 'p', { provider: ROUTE.provider, model: ROUTE.model })
@@ -294,7 +332,7 @@ test('策略每次调用现读，改掉之后同一次 run 内的下一次派发
 /** 可用清单有界：超出上界的部分折成省略号，消息不会随部署配置无限长（phase8-plan §9 R6）。 */
 test('可用 route 列表有界，超出部分折成省略号', async () => {
   const many = Array.from({ length: 20 }, (_, index) => ({ provider: 'p', model: `m${String(index)}` }))
-  const fake = scriptedSubagents(() => runOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
+  const fake = scriptedSubagents(() => activationOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
   const failure = await failureOf(
     bindingsFor({ subagents: fake.runtime, modelSelection: selectionOf(many) }),
     'p',
@@ -306,7 +344,7 @@ test('可用 route 列表有界，超出部分折成省略号', async () => {
 
 /** 路由字段的坏值同样是解析边界：非字符串与空串分开报，措辞照发现工具的两条（`:56`、`:69`）。 */
 test('路由字段非字符串或空串都拒绝，且不产生 start', async () => {
-  const fake = scriptedSubagents(() => runOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
+  const fake = scriptedSubagents(() => activationOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
   const bindings = bindingsFor({ subagents: fake.runtime, modelSelection: selectionOf([ROUTE]) })
   assert.match((await failureOf(bindings, 'p', { provider: 42, model: 'm' })).message, /`provider` must be a string/)
   assert.match((await failureOf(bindings, 'p', { provider: 'p', model: 42 })).message, /`model` must be a string/)
@@ -317,7 +355,7 @@ test('路由字段非字符串或空串都拒绝，且不产生 start', async ()
 
 /** 已经中止的 run：坏路由也不该改变化——取消检查先于参数分支，一次 start 都不产生。 */
 test('信号已中止时给了路由仍然不调用 start', async () => {
-  const fake = scriptedSubagents(() => runOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
+  const fake = scriptedSubagents(() => activationOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
   const controller = new AbortController()
   controller.abort(new Error('run cancelled'))
   await assert.rejects(
@@ -334,7 +372,7 @@ test('信号已中止时给了路由仍然不调用 start', async () => {
 /** `stopReason` 不是 `completed` 就抛，消息里带上 reason（phase2-plan §9 Q1）。 */
 test('非正常完成时抛出并带上 reason', async () => {
   for (const stopReason of ['error', 'aborted', 'max-tokens', 'refusal'] as const) {
-    const fake = scriptedSubagents(() => runOf({ output: [], stopReason }))
+    const fake = scriptedSubagents(() => activationOf({ output: [], stopReason }))
     const failure = await failureOf(bindingsFor({ subagents: fake.runtime }), 'p')
     assert.ok(failure.message.includes(stopReason), `the message must name ${stopReason}`)
     assert.ok(!failure.message.includes('Diagnostic:'), 'a result without a diagnostic must not grow one')
@@ -347,7 +385,7 @@ test('非正常完成时抛出并带上 reason', async () => {
  * "已经拿到什么"（形态先例 `packages/subagent/tool-subagent/src/index.ts:183-195`）。
  */
 test('非正常完成时带上 diagnostic 与结束前的部分输出', async () => {
-  const fake = scriptedSubagents(() => runOf({
+  const fake = scriptedSubagents(() => activationOf({
     output: [{ type: 'text', text: 'PARTIAL-ANSWER' }],
     stopReason: 'error',
     diagnostic: 'DIAGNOSTIC-TEXT',
@@ -360,12 +398,11 @@ test('非正常完成时带上 diagnostic 与结束前的部分输出', async ()
   assert.equal((failure as { stopReason?: unknown }).stopReason, 'error')
 })
 
-/** `run.result` 本身的拒绝（基础设施故障）原样上抛，不被清理顶掉。 */
+/** `activation.result` 本身的拒绝（基础设施故障）原样上抛，不被清理顶掉。 */
 test('result 的拒绝原样上抛', async () => {
   const runtime = {
-    start: () => Promise.resolve({
-      id: 'child',
-      localAgent: undefined,
+    startActivation: () => Promise.resolve({
+      childId: 'child' as unknown as SessionId,
       result: Promise.reject(new Error('provider blew up')),
       dispose: () => Promise.resolve(),
     }),
@@ -379,7 +416,7 @@ test('result 的拒绝原样上抛', async () => {
 /** 成功与失败两条路都要 dispose——漏了就会漏子 agent。 */
 test('成功与失败两条路都 dispose 一次', async () => {
   let completed = 0
-  const ok = scriptedSubagents(() => runOf(
+  const ok = scriptedSubagents(() => activationOf(
     { output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' },
     () => { completed += 1; return Promise.resolve() },
   ))
@@ -387,7 +424,7 @@ test('成功与失败两条路都 dispose 一次', async () => {
   assert.equal(completed, 1, 'a completed run must still be disposed')
 
   let failed = 0
-  const bad = scriptedSubagents(() => runOf(
+  const bad = scriptedSubagents(() => activationOf(
     { output: [], stopReason: 'error' },
     () => { failed += 1; return Promise.resolve() },
   ))
@@ -398,7 +435,7 @@ test('成功与失败两条路都 dispose 一次', async () => {
 /** dispose 失败只告警：已经选定的结果不因为清理失败而改变。 */
 test('dispose 失败只告警，不改变结果', async () => {
   const warnings: string[] = []
-  const fake = scriptedSubagents(() => runOf(
+  const fake = scriptedSubagents(() => activationOf(
     { output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' },
     () => Promise.reject(new Error('cleanup exploded')),
   ))
@@ -409,7 +446,7 @@ test('dispose 失败只告警，不改变结果', async () => {
 
 /** 信号已经中止：不起子 agent。 */
 test('信号已中止时不调用 start', async () => {
-  const fake = scriptedSubagents(() => runOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
+  const fake = scriptedSubagents(() => activationOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
   const controller = new AbortController()
   controller.abort(new Error('run cancelled'))
   await assert.rejects(() => dispatch(bindingsFor({ subagents: fake.runtime, signal: controller.signal }), 'p'))
@@ -423,7 +460,7 @@ test('信号已中止时不调用 start', async () => {
 test('信号在 start 挂起期间中止：dispose 该 run 并抛', async () => {
   const controller = new AbortController()
   let disposed = 0
-  const fake = scriptedSubagents(() => runOf(
+  const fake = scriptedSubagents(() => activationOf(
     { output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' },
     () => { disposed += 1; return Promise.resolve() },
   ))
@@ -443,8 +480,7 @@ test('信号中止后 result 不 settle：抛中止原因并 dispose', async () 
   const controller = new AbortController()
   let disposed = 0
   const fake = scriptedSubagents(() => ({
-    id: 'scripted-child' as unknown as SessionId,
-    localAgent: undefined,
+    childId: 'scripted-child' as unknown as SessionId,
     result: new Promise<SubagentResult>(() => {}),
     dispose: () => { disposed += 1; return Promise.resolve() },
   }))
@@ -462,7 +498,7 @@ test('信号中止后 result 不 settle：抛中止原因并 dispose', async () 
 
 /** 参数是程序给的，属于运行期解析边界：坏参数以拒绝表达，且不会变成一次 start。 */
 test('坏参数被拒且不产生 start', async () => {
-  const fake = scriptedSubagents(() => runOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
+  const fake = scriptedSubagents(() => activationOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
   const bindings = bindingsFor({ subagents: fake.runtime })
   const binding = bindings.dispatchsubagent
   assert.ok(binding !== undefined)

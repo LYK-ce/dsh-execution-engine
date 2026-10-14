@@ -79,6 +79,7 @@ import type { JobId, JobStatus, JobView } from '@deepseek-ai/dsh-jobs'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { MessageId, UserMessage } from '@deepseek-ai/dsh-llm'
 import type { FlowCallEndEvent, FlowCallStartEvent, FlowStartEvent } from '../host/flow-events.ts'
+import { PREVIEW_MAX_CHARS } from '../host/guest-source.ts'
 import { CANCEL_PATH, STATE_PATH } from '../shared/protocol.ts'
 import type { FlowCallEntry, FlowReportEntry, FlowSnapshot } from '../shared/protocol.ts'
 import { FAILURE_DIAGNOSTIC, FAILURE_MARKER, SCRIPTED_REPLY, scriptedStarts } from './fixtures/scripted-subagent-provider.ts'
@@ -1100,7 +1101,20 @@ return 'B12_DONE'
     assert.equal(b13Ends[5]?.result, undefined, 'B13: a failed call must not carry a result')
 
     // 判据 3（预览面）：参数与结果都在事件里，且有界标记在场。
-    assert.deepEqual(b13Starts.map(event => event.argsTruncated), [false, false, false, false, false, false, false])
+    //
+    // 第 7 条（`report`，源码第 12 行）**必须**是截断的：它报的是驱动要读的那四个值，其中
+    // `Object.getOwnPropertyNames(globalThis)` 在 vm context 里有 75 项（实测），整段 JSON 超过
+    // `PREVIEW_STRING_MAX_CHARS`（`PREVIEW_MAX_CHARS` 的两倍）。前六条的实参是短 argv 或短文本，
+    // 不该被截。所以这条断言同时钉住两件事：短实参不动、长实参带上有界标记。
+    assert.deepEqual(
+      b13Starts.map(event => event.argsTruncated),
+      [false, false, false, false, false, false, true],
+      'B13: only the long report body may be marked truncated',
+    )
+    assert.ok(
+      String(b13Starts[6]?.args).length <= PREVIEW_MAX_CHARS,
+      'B13: a truncated preview must still respect the character bound',
+    )
     assert.match(String(b13Starts[0]?.args), /\[\["python","-c","print\(1\)"\]\]/)
     assert.match(String(b13Ends[0]?.result), /"code":0/)
     for (const event of b13Ends) assert.ok(event.ms >= 0, 'B13: every call-end must report a non-negative duration')

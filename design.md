@@ -4,7 +4,7 @@
 
 本文档是 ExecutionEngine 插件的设计依据。所有产物先放在 `Workspace/` 下，确认可用后再集成进 DSH 本体。
 
-状态：设计已冻结。实现进度见 §12，阶段 0–7 已全部落地（**尚欠阶段 6 的 GIF**，见 §12 阶段 6 与阶段 7 的补记）；§13 的七项待定已在阶段 7 结清。阶段 8（按调用指定子 agent 模型）与阶段 9（适配 DSH 0.2.1、并把程序正文从交付面上去掉）已落地，见 §12。
+状态：设计已冻结。实现进度见 §12，阶段 0–10 已全部落地（**尚欠阶段 6 的 GIF**，见 §12 阶段 6 与阶段 7 的补记）；§13 的七项待定已在阶段 7 结清。阶段 8（按调用指定子 agent 模型）、阶段 9（适配 DSH 0.2.1、并把程序正文从交付面上去掉）与阶段 10（装成 profile bundle）已落地；阶段 11 适配上游的 `startActivation` 重构并重跑了两档验证，见 §12。
 
 ## 1. 目标与动机
 
@@ -654,6 +654,25 @@ interface ProcessOutput {
 - 新增的 `MessageSource.kind = 'execution-engine'` 是**持久化取值**，与版本号是两道独立的门；读取路径对未知 kind 是否宽容，本阶段**没有验证**。
 
 **验证**：A 档（两个 face 的 typecheck / `pnpm run test` / `pnpm run build` / `node --check`）+ B 档两份 fixture；面板与真实策略仍要 C 档。程序结果的取证从"读 job 输出"整体改为"程序自己 `report`"。
+
+### 阶段 10 — 装成 profile bundle
+
+**做什么**：`package.json` 加 `dsh.bundle.patch` 指向既有那份 overlay（文件一行没动），于是 `dsh plugin --profile <p> add <spec>` 能把它选进 profile；`files` 补 `shared/`（host 对它是值导入）、去掉 `build/` 与 `tests/`；`lib/client.js` 进版本库；五个 `@deepseek-ai/*` 声明成 `peerDependencies`（profile 安装是 hoisted + 不自动装 peer，写成 `dependencies` 会遮蔽 installation 的副本）。
+
+**验证**：typecheck 与 104 项测试通过；`npm pack --dry-run` 24 个文件；本地路径与 `git+file://` scratch clone 两种装法都验过安装副本内容；`--dump-config` 里 `execution-engine-host` 只出现一次，加 `--patch` 后两次。
+
+**代价（写进已知限制）**：host 行名是 `.ts`，而 Node 的内建类型剥离拒绝 `node_modules` 下的 `.ts`，所以**打包/发布版 `dsh` 加载不了安装副本**（源码启动的 `dsh` 可以，tsx 的 ESM hook 不受这条限制）；bundle 与 `--patch` 插同一个行 id，后者胜。
+
+### 阶段 11 — 适配上游的 `startActivation` 重构
+
+**做什么**
+
+- 上游 `3d852a1cea refactor(subagent): unify local and external activation lifecycles` 把 `ctx.subagents.start(provider, request)` 换成 `startActivation(spec)`，`SubagentRun` 换成 `SubagentActivation`。本插件因此在运行时是坏的（`dispatchsubagent` 撞 `TypeError`），阶段 9/10 之后两档验证也都没重跑过。
+- `host/subagent-binding.ts` 改用 `startActivation`。**`delivery` 只能是 `'caller'`**：`'parent'` 会把子 agent 的结果通知给发起的主 agent，而 §5.1 / §6.4 排除的正是它（结果只经 PTC 控制通道回程序，`report` 是唯一的内容通道）。`label` 是新增的必填项，取 prompt 首行——规则与 job 标签同源，抽在 `host/label.ts`（`programLabel` 改为委托它）。
+- 两份 fixture 各补一行 `@deepseek-ai/dsh-working-directory`：`@deepseek-ai/dsh-subagent` 现在 inject `workingDirectory`，缺了这一行 `subagents` 一直 pending，连 host 行都激活不了。
+- B13 那条 `argsTruncated` 期望改对：阶段 9 新增的第 7 条 `report` 报的是驱动要读的四个值，整段 JSON 远超预览上界，所以它本来就该是 `true`。
+
+**验证**：A 档 106 条全绿、两个 face 无诊断、`pnpm run build` 后 `git status lib/` 为空；**B 档两份 fixture 重跑全绿**（末尾 `LOADER_SMOKE_OK`，exit 0，B15 因此第一次被真跑过）；C 档不要浏览器的那一半（启动无 required failure、boot 载荷含 `dsh-execution-engine`、客户端 bundle 200 且模块 id 与两份 locale 字典在场、三条 curl 路由判据逐字命中）。第 4/6/7/9 条仍要浏览器与真实模型。
 
 ## 13. 待定项的结论（阶段 7 结清）
 

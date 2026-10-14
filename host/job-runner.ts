@@ -38,11 +38,9 @@ import type { FlowCallSink, RunProgramOutcome, RunProgramRequest } from './engin
 // 才成立。
 import type {} from './jobs-types.ts'
 import type {} from './flow-events.ts'
+import { firstLineLabel } from './label.ts'
 import { createReportLedger } from './report-binding.ts'
 import type { ReportLedger } from './report-binding.ts'
-
-/** job 标签的上限；标签是一行摘要（`JobSpec.label`），太长会污染状态行。 */
-const LABEL_MAX_LENGTH = 80
 
 /** 取消原因原文；注册表把它逐字转给 producer，也写进 job 的终止记录。 */
 const CANCEL_REASON = 'cancelled by the initiating agent'
@@ -400,14 +398,13 @@ function cancelDetail(reason: unknown): string {
 /**
  * 从程序源码截一个一行标签：第一行非空内容、折叠空白、超长截断（phase3-plan §11 Q3 的裁决）。
  * 注册表拒绝空标签，所以整段都是空白的程序回落到工具名。
+ *
+ * 规则本体在 `host/label.ts`：`dispatchsubagent` 的派发标签用的是同一条，只是回落值不同。
  * @param code - 程序源码。
  * @returns 非空的一行标签。
  */
 export function programLabel(code: string): string {
-  const first = code.split(/\r?\n/u).find(line => line.trim().length > 0)
-  const collapsed = first === undefined ? '' : first.trim().replace(/\s+/gu, ' ')
-  if (collapsed.length === 0) return 'run_program'
-  return collapsed.length <= LABEL_MAX_LENGTH ? collapsed : `${collapsed.slice(0, LABEL_MAX_LENGTH - 1)}…`
+  return firstLineLabel(code, 'run_program')
 }
 
 /** 把任意抛出物渲染成一行诊断文本。 */

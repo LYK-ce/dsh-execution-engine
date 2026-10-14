@@ -46,6 +46,12 @@
     # 超时用例只给 1s，终止阶梯要快，否则"耗时显著小于 30s"这条判据会变钝。
     graceMs: 500
 
+# `@deepseek-ai/dsh-subagent` 现在 inject `workingDirectory`（子 agent 的 cwd 从它解析），
+# 缺了这一行 subagents 会一直 pending，连本插件的 host 行都激活不了。base bundle 也是这样挂的
+# （packages/bundle/base/cordis.patch.yml:161，没有 config）。
+- id: working-directory
+  name: '@deepseek-ai/dsh-working-directory'
+
 # 本插件的 inject 里有 'subagents'，缺了它整个插件不会激活；B5 不派子 agent，所以这里不注册
 # provider，也不需要 subagentProvider 配置（那是 cordis.yml 的 B6 才用到的）。
 - id: subagents

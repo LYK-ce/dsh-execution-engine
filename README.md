@@ -206,15 +206,15 @@ const plain = await dispatchsubagent('and summarize this')   // 沿用当前会�
 
 ## 验证
 
-### 阶段 9 的改动：本节的实测输出都早于它
+### 阶段 11 的改动：上游把 `SubagentRuntime.start` 换成了 `startActivation`
 
-阶段 9 适配 DSH 0.2.1，并同时改了交付面（程序正文不再回主 agent）。**下面记录的每一次实测都跑在这次改动之前的树上**，判据本身不变，数字要重跑：
+阶段 9 之后上游重构了子 agent 执行缝（`3d852a1cea refactor(subagent): unify local and external activation lifecycles`）：`ctx.subagents.start(provider, request)` 整个消失，改成 `startActivation(spec)`，`SubagentRun` 换成 `SubagentActivation`。本插件因此**在运行时**是坏的——`dispatchsubagent` 撞 `TypeError`，而两份 fixture 连插件都激活不了（`@deepseek-ai/dsh-subagent` 同时新增了 `workingDirectory` 注入）。阶段 11 修掉这两处并重跑了两档：
 
-- A 档：`pnpm run typecheck`（host 面覆盖 `tests/**`，所以 B 档驱动的类型错误也在这里爆）、`pnpm run test`、`pnpm run build`、`node --check lib/client.js`。
-- B 档两份 fixture：判据见下表，只多一条——**程序结果一律由程序自己 `report` 取**，驱动不再从 job 输出里读（`job_output` 现在什么正文都读不到）。
-- C 档与 GIF：client face 的 references 已改引 leaf，所以"面板能否编译"重新变成已知项；**能不能渲染仍然只有浏览器实测说了算**。
+- `dispatchsubagent` 改用 `startActivation({ provider, label, request, signal, delivery })`。**`delivery` 只能是 `'caller'`**：`'parent'` 会把子 agent 的结果通知给发起的主 agent，而 design.md §5.1 / §6.4 排除的正是它（结果只经 PTC 控制通道回程序，`report` 是唯一的内容通道）。`label` 是新增的必填项，取 prompt 首行——规则与 job 标签同源，抽在 `host/label.ts`。
+- 两份 fixture 各补一行 `@deepseek-ai/dsh-working-directory`（base bundle 也是不带 config 这样挂的，`packages/bundle/base/cordis.patch.yml:161`）。
+- B13 那条 `argsTruncated` 期望是阶段 9 改读取路径时机械扩展出来的：新增的第 7 条 `report` 报的是驱动要读的四个值（其中 `Object.getOwnPropertyNames(globalThis)` 在 vm context 里有 75 项），整段 JSON 远超预览上界，所以它**本来就该**是 `true`。现在这条断言同时钉住"短实参不动"与"长实参带上有界标记"。
 
-改动清单：job owner 从 `Agent` 换成会话 id、`cancel` 收成 session id、report 的 `source.kind` 自报为 `execution-engine`（不再有兜底的 `plugin`）、`runProgram` 只归类结局不再渲染程序正文、client face 的两条 references 改引 `tsconfig.client.json` 叶子。
+**下面记录的判据本身没有变**，只是阶段 8 那一轮的数字已被阶段 11 的重跑取代。
 
 ### A 档（纯 Node / tsc，不需要 tsx；本会话已跑，输出见下方）
 
@@ -228,17 +228,18 @@ node --check lib/client.js
 Select-String -Path lib\client.js -Pattern 'dsh-execution-engine','view.panel','action.cancel'
 ```
 
-判据：前四条 exit 0，`pnpm run test` 全绿（当前 104 条），最后一条三个模式都命中。
+判据：前四条 exit 0，`pnpm run test` 全绿（当前 106 条），最后一条三个模式都命中。
 
 **纪律**：`lib/client.js` 虽然已进版本库，但它**不会自己更新**——改了 `client/` 必须重跑 `pnpm run build` 并把
 `lib/client.js` 一起提交，否则装到的人拿到的是陈旧面板。本地路径装法直接吃工作树，会把这个问题掩盖掉；git 装法吃的是提交里的那一份。
 
-**本会话的 A 档真实输出**（阶段 8 执行时）：
+**本会话的 A 档真实输出**（阶段 11 执行时）：
 
 ```
-pnpm run typecheck                             exit 0（无诊断）
-pnpm run test                                  tests 104 / pass 104 / fail 0 / duration_ms 3759.1
-pnpm run build                                 lib\client.js  15.4kb   Done in 5ms
+tsc -p tsconfig.json                           exit 0（无诊断）
+tsc -p tsconfig.client.json                    exit 0（无诊断）
+pnpm run test                                  tests 106 / pass 106 / fail 0
+pnpm run build                                 lib\client.js  15.4kb   Done in 46ms
 node --check lib/client.js                     exit 0
 Select-String -Path lib\client.js -Pattern 'dsh-execution-engine','view.panel','action.cancel'
   client.js:1:  window.__ModuleLoader__.load({ id: "dsh-execution-engine", factory: (require) => {
@@ -246,13 +247,14 @@ Select-String -Path lib\client.js -Pattern 'dsh-execution-engine','view.panel','
   client.js:62: "action.cancel": "\u53D6\u6D88\u7A0B\u5E8F",
 ```
 
-阶段 7 那一轮的同一条命令是 90 条全绿；阶段 8 加上 14 条（`subagent-binding.spec.ts` 10 条、
-`vm-surface.spec.ts` 1 条、`sdk-text.spec.ts` 3 条）。
+重跑 `pnpm run build` 之后 `git status lib/` 是空的——产物与提交里那一份逐字相同。
+
+阶段 7 那一轮是 90 条全绿，阶段 8 加上 14 条（`subagent-binding.spec.ts` 10 条、`vm-surface.spec.ts` 1 条、`sdk-text.spec.ts` 3 条）到 104 条；阶段 11 加上 2 条（`subagent-binding.spec.ts` 的 `delivery: 'caller'` 与派发标签两条）到 106 条。
 
 ### B 档（真实 Loader 组合；需要 tsx）
 
 下面的判据在开发过程中**每个阶段都由负责人真跑过并全部通过**（B0–B14b、两份 fixture），可随时复跑。
-**B15 是阶段 8 新增的，尚未由负责人跑过**（写它的执行 agent 在会话沙箱里跑不了 tsx）。
+**阶段 11 重跑了两份 fixture：全绿，末尾 `LOADER_SMOKE_OK`，exit 0**（B15 因此也第一次被真跑过）。
 
 **委派 subagent 执行时会撞 EPERM**：被挡的不是 `tsx` 本身（`node --import tsx/esm -e "console.log('TSX_OK')"` 是过的，
 仓库根也装了 `node_modules/tsx`），而是它内部 **esbuild service worker 的管道子进程**——subagent 会话的沙箱不允许
@@ -285,6 +287,8 @@ node --import tsx/esm Workspace/ExecutionEngine/tests/loader-driver.ts Workspace
 
 判据在开发过程中**每个阶段都由负责人真跑过并全部通过**（含第 5 条的三条 curl 路由判据），可随时复跑。
 **委派 subagent 执行时同样跑不了**：既要真服务器、又要能驱动浏览器，subagent 会话两样都不具备。
+
+**阶段 11 重跑了不要浏览器的那一半（第 1、2、3、5 条），全部通过**：stderr 没有 `did not activate` / `required startup failure`；boot 载荷里有 `dsh-execution-engine`；那条 preload 的 `/plugins/??…dsh-execution-engine/client.js…&rev=…` 返回 **200 / 964455 字节**，里面的模块 id 是 `dsh-execution-engine`、两份 locale 字典都在；三条 curl 判据逐字命中上面写的值。**第 4、6、7、9 条仍要浏览器与真实模型**，本阶段没有跑。
 
 ```powershell
 $env:DSH_HOME = Join-Path $env:TEMP ('ee-p8-' + [guid]::NewGuid().ToString('N').Substring(0,8))

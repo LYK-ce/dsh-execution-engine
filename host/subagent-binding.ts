@@ -1,8 +1,9 @@
 /**
  * `dispatchsubagent`：程序里那个非确定的洞（design.md §3.2、§5.1；phase2-plan §2）。
  *
- * 归属只有一个落点：`SubagentStartRequest.parent`——发起本次 `run_program` 调用的主 agent。
- * 子 agent 的最终文本只经 PTC 控制通道回到程序，不进主 agent 上下文（design.md §5.1、§12）。
+ * 归属只有一个落点：`SubagentActivationSpec.request.parent`——发起本次 `run_program` 调用的主
+ * agent。子 agent 的最终文本只经 PTC 控制通道回到程序，不进主 agent 上下文（design.md §5.1、§12）：
+ * 这一点由 `delivery: 'caller'` 表达，见 {@link runSubagent}。
  *
  * 程序可以显式指定这一步用哪个 `{ provider, model }`（design.md §3.2、§12 阶段 8）。授权来源是
  * 部署挂的 `ctx.subagentModelSelection` 策略：命中清单才转发成 `agentOptions`，服务缺席或没命中
@@ -17,6 +18,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { PtcBindingFunction } from '@deepseek-ai/dsh-ptc-runtime'
 import type { SubagentResult, SubagentRuntime, SubagentStopReason } from '@deepseek-ai/dsh-subagent'
+import { firstLineLabel } from './label.ts'
 
 /**
  * 一条子 agent LLM 路由。`provider` 与 `model` 必须成对出现：只给一个会变成"用这个 provider
@@ -118,16 +120,26 @@ async function runSubagent(options: SubagentBindingOptions, request: SubagentReq
   // 取消先于一切：已经中止的 run 不该再有任何按参数分支的行为。
   options.signal.throwIfAborted()
   if (request.route !== undefined) assertAllowedRoute(options.modelSelection(), request.route)
-  // 归属就是这一个入参：provider 从它派生子 agent 的会话 lineage 与工作目录。
-  // `agentOptions` 只在程序显式指定了路由时出现：省略它才是"继承父 agent"（phase8-plan §0 B），
-  // 合并语义归 `packages/subagent/subagent/src/child-agent.ts:99-120`。
-  const run = await options.subagents.start(options.provider, {
-    prompt: [{ type: 'text', text: request.prompt }],
-    parent: options.parent,
+  const started = await options.subagents.startActivation({
+    provider: options.provider,
+    // 派发标签是必填的，而程序只给了 prompt——没有 `tool-subagent` 那种模型写的 description 可用。
+    // 规则与 job 标签同源（`host/label.ts`），回落值是本原语的名字。
+    label: firstLineLabel(request.prompt, 'dispatchsubagent'),
+    // 归属就是这一个入参：provider 从它派生子 agent 的会话 lineage 与工作目录。
+    // `agentOptions` 只在程序显式指定了路由时出现：省略它才是"继承父 agent"（phase8-plan §0 B），
+    // 合并语义归 `packages/subagent/subagent/src/child-agent.ts:99-120`。
+    request: {
+      prompt: [{ type: 'text', text: request.prompt }],
+      parent: options.parent,
+      ...request.route === undefined
+        ? {}
+        : { agentOptions: { provider: request.route.provider, model: request.route.model } },
+    },
+    // 取消归 spec，不在 request 里（`SubagentActivationSpec.signal`）。
     signal: options.signal,
-    ...request.route === undefined
-      ? {}
-      : { agentOptions: { provider: request.route.provider, model: request.route.model } },
+    // `'caller'` 不是随手选的一个值：`'parent'` 会把子 agent 的结果通知给发起的主 agent，而
+    // design.md §5.1 / §6.4 排除的正是它——结果只经 PTC 控制通道回程序，`report` 是唯一的内容通道。
+    delivery: 'caller',
   })
   try {
     // provider 可以在起动挂起的这段里才 publish：信号此时已经中止，这次派发不该再有子 agent
@@ -135,14 +147,14 @@ async function runSubagent(options: SubagentBindingOptions, request: SubagentReq
     if (options.signal.aborted) {
       throw new Error('dispatchsubagent: the subagent started after the run was cancelled')
     }
-    const result = await raceWithAbort(run.result, options.signal)
+    const result = await raceWithAbort(started.result, options.signal)
     if (result.stopReason !== 'completed') {
       throw new SubagentRunEndedError(result)
     }
     return textOf(result.output)
   } finally {
     try {
-      await run.dispose()
+      await started.dispose()
     } catch (error: unknown) {
       options.warn(`execution-engine: dispatchsubagent dispose failed: ${renderThrown(error)}`)
     }
