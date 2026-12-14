@@ -7,14 +7,14 @@
 设计依据 [design.md](./design.md)；实施是阶段 0–8，每个阶段的方案与当时跑过的证据在
 [phase0-plan.md](./phase0-plan.md) … [phase8-plan.md](./phase8-plan.md)。文档风格照 [../Blackboard/README.md](../Blackboard/README.md)。
 
-本目录是**独立的 git 仓库**（remote `https://github.com/LYK-ce/dsh-execution-engine`，分支 `master`），不是仓库根 workspace 的一部分：
-它自带 `pnpm-workspace.yaml`（自己就是 workspace root），既能按 `dsh.bundle.patch` 装成 profile bundle，也能继续用 `--patch` overlay 挂上，
-客户端 bundle 由 `build/build-client.mjs` 自己打包。**没有改 `packages/` 的任何文件。**
+本目录是**独立的 git 仓库**（remote `https://github.com/LYK-ce/dsh-execution-engine`，分支 `master`），不是 DSH 仓库根 workspace 的一部分：
+它自带 `pnpm-workspace.yaml` 与完整的 devDependencies（自己就是 workspace root），既能按 `dsh.bundle.patch` 装成 profile bundle，也能继续用 `--patch` overlay 挂上，
+host 与客户端 bundle 分别由 `build/build-host.mjs`、`build/build-client.mjs` 自己打包。**没有改 `packages/` 的任何文件。**
 
 ## 目录
 
 ```
-host/            DSH 插件（host 半边）；源码启动，tsx 直接跑 .ts，不需要构建
+host/            DSH 插件（host 半边）；由 build-host.mjs 打成 lib/host.js 供安装副本加载
   index.ts       name / inject / Config / apply：工具注册、job controller、两条 route、.d.ts 段
   engine.ts      runProgram：拼程序、挂四个原语 + 内部 trace、跑 PTC、渲染结果、删临时目录
   job-runner.ts  后台 job 的提交 / 单例 / 取消 / report 记账 / flow/* 事件的身份补全与补发
@@ -37,11 +37,11 @@ client/          浏览器半边，被打包成 lib/client.js
   locale.ts      en / zh 字典
 shared/          protocol.ts：两条路由的路径常量与线格式（两侧共用，无 @deepseek-ai/* import）。**必须进 `files`**：
                  host/index.ts 与 host/routes.ts 对它是值导入，缺了这一行加载失败
-build/           build-client.mjs：esbuild → lib/client.js（模块表 lazy-CJS 协议）。**不进安装副本**
+build/           build-host.mjs → lib/host.js；build-client.mjs → lib/client.js（模块表 lazy-CJS 协议）。**不进安装副本**
 tests/           12 个 node:test spec + loader-driver.ts（B 档驱动）+ fixtures/（两个 Loader 组合 + 脚本化 provider）。**不进安装副本**
 execution-engine.cordis.yml  `--patch` overlay（只插一条 host 行）**兼 `dsh.bundle.patch` 的目标**
 tsconfig.json / tsconfig.client.json   host / client 两个 noEmit program。**不进安装副本**
-lib/             `lib/client.js` 已进版本库（交付产物），其余忽略
+lib/             `lib/host.js` 与 `lib/client.js` 已进版本库（交付产物），其余忽略
 ```
 
 ## 安装与挂载
@@ -72,7 +72,7 @@ pnpm dsh plugin --profile <profile> add <spec>
 pnpm dsh web --patch Workspace/ExecutionEngine/execution-engine.cordis.yml
 ```
 
-**两条路线都要求 `lib/client.js` 就位**：overlay/ bundle 都只插一条 host 行，而 `@deepseek-ai/dsh-client-modules` 按这条行的
+**两条路线都要求 `lib/host.js` 与 `lib/client.js` 就位**：overlay/ bundle 都只插一条 host 行，而 `@deepseek-ai/dsh-client-modules` 按这条行的
 **行名**找到最近的 `package.json`，读到 `dsh.client` 之后会**立刻**去读 `exports["./client"]` 指的 `lib/client.js`；缺了它整个
 `dsh web` 启动失败（modules 是 required 行），不是"面板不出现"这么轻。本地路径装法（`link:`）直接吃工作树，所以那种装法要先
 
@@ -82,11 +82,11 @@ pnpm install
 pnpm run build
 ```
 
-git / npm 装法吃的是提交 / tarball 里的产物（`lib/client.js` 已进版本库），装的人不需要构建。改成客户端代码之后同样要重新 build
+git / npm 装法吃的是提交 / tarball 里的产物（`lib/host.js` 与 `lib/client.js` 都已进版本库），装的人不需要构建。改成客户端代码之后同样要重新 build
 再刷新页面，**没有 HMR**。
 
-host 半边在这一层不需要构建：`dsh` 是源码启动（`node --import tsx/esm apps/cli/src/bin.ts`），行名直接指 `./host/index.ts`。
-**但这条只在源码启动下成立**——打包版 `dsh` 加载不了 `.ts` 行，见「已知限制」。
+bundle 的 host 行现在指向 `./lib/host.js`。源码启动与打包版/纯 Node 都走构建产物，不再依赖 tsx 去执行 profile
+安装副本（位于 `node_modules` 下）里的 `.ts`。测试里的两个 fixture 仍直接用 `../../host/index.ts`，由 tsx 跑源码。
 
 ## 命令
 
@@ -94,7 +94,7 @@ host 半边在这一层不需要构建：`dsh` 是源码启动（`node --import 
 |---|---|
 | `pnpm run typecheck` | `tsc -p tsconfig.json && tsc -p tsconfig.client.json`（host / client 两个 program） |
 | `pnpm run test` | `node --test --test-isolation=none "tests/*.spec.ts"`（纯 Node，不需要 tsx） |
-| `pnpm run build` | 打客户端 bundle：`lib/client.js` |
+| `pnpm run build` | 依次打 host bundle `lib/host.js` 与客户端 bundle `lib/client.js` |
 
 host / client 分成两个 program，是因为两半会用不同的服务合并同一个 cordis Context 键，一个 program 里放不下两边。
 
@@ -111,7 +111,7 @@ host / client 分成两个 program，是因为两半会用不同的服务合并�
 两个超时字段必须是不大于上限的正整数，否则**加载期就抛**；`subagentProvider` 空名字或带首尾空白也抛（不静默回落）。
 run 级**没有**截止时间：程序天然长跑，加整体截止会误杀正常任务（design.md §9）。
 
-`run_program` 提交的 job 用 kind `execution-engine`，所以 job id 形如 `execution-engine-1`。
+`run_program` 提交的 job 用 kind `execution-engine`，所以 job id 形如 `execution-engine-<短 uuid>`（由 `ctx.jobs` 生成）。
 
 ## 程序看得见什么
 
@@ -154,7 +154,7 @@ const plain = await dispatchsubagent('and summarize this')   // 沿用当前会�
 
 第二个参数**只认 `provider` 与 `model` 两个自有键**，出现别的键就在外壳里抛出（消息点名那个键、并说明本原语只接受这两个）。这不是"洁癖"：姊妹工具的模型字段叫 **`reasoning_effort`**（`packages/subagent/tool-subagent/src/model-selection.ts:65-69`），外壳若把它静静丢掉，程序会拿到**成功**、用的却是默认 effort，而绑定那一层根本看不到这个键——没有任何一层能报错，结果是静默的错误结果。
 
-**部署前提**：显式指定只有在部署挂了 `subagent-model-selection` 策略、且这对 route 落在它的 `allowedModels` 里时才成立。引擎读的是**同一份**策略（`ctx.get('subagentModelSelection')`），不自己维护白名单；策略缺席、没开启、清单为空、route 没命中，**一律拒绝显式指定**，错误里列出可用 route（一条都没有时是 `(none)`）。`subagent-model-selection-settings` 由 web-app bundle 挂（`packages/bundle/web-app/cordis.patch.yml:47`），所以这条能力由**部署**决定，不是程序能自己打开的。引擎不把这份策略放进 `inject`：缺席只该让"显式指定"被响亮地拒绝，不该让 headless 部署连 `run_program` 都不注册。
+**部署前提**：显式指定只有在部署挂了 `subagent-model-selection` 策略、且这对 route 落在它的 `allowedModels` 里时才成立。引擎读的是**同一份**策略（`ctx.get('subagentModelSelection')?.allowedRoutes()`），不自己维护白名单；服务缺席/设置未开启时返回 `undefined`，空清单或非法设置由服务抛出 `INVALID_MODEL_SELECTION_SETTINGS`。本插件保留严格策略：前两种情况和空清单、route 没命中一样，**一律拒绝显式指定**，错误里列出可用 route（一条都没有时是 `(none)`）。`subagent-model-selection-settings` 由 web-app bundle 挂，所以这条能力由**部署**决定，不是程序能自己打开的。引擎不把这份策略放进 `inject`：缺席只该让"显式指定"被响亮地拒绝，不该让 headless 部署连 `run_program` 都不注册。
 
 **发现走主 agent 的 `list_subagent_models` 工具**：不带参数列 provider，带 `provider` 列它的 model。`.d.ts` 只指向它，**不抄目录**——目录随部署变化，抄进提示词就是一份迟早说谎的文档。
 
@@ -162,9 +162,7 @@ const plain = await dispatchsubagent('and summarize this')   // 沿用当前会�
 
 **不注入 `ctx.llm` 的代价**：策略里列了一个**没注册**的 provider 时，校验通过、`start` 也成功——`assertCapabilities` 只查能力位（`packages/subagent/subagent/src/index.ts:641-648`），`resolveChildAgentOptions` 只做父子路由合并（`packages/subagent/subagent/src/child-agent.ts:99-119`），都不查注册。子 agent 会话照建，**第一次模型请求**才在 LLM 适配器层炸：仍然响亮，但**晚了一整层**，措辞也是 provider 层的——`AgentOptions.provider` 的契约就是"call time 必须有注册的适配器"（`packages/core/agent/src/runtime-types.ts:26-35`）。真正的兜底在**发现侧**：`list_subagent_models` 的无参清单用 `listProviders()` 过滤（`packages/subagent/tool-subagent/src/list-models.ts:50-51`），未注册的 provider 根本不会出现；照 `.d.ts` 走、只用那份清单里的 id 的模型到不了那次晚失败。这条本身是**部署配置错误**，发现工具在带 `provider` 时会先一步抛出 `LLM provider "X" is not registered; available providers: …`（`packages/subagent/tool-subagent/src/list-models.ts:20-27`）。为这一次晚失败给引擎拉进第三个可选服务不划算，所以这个代价是**接受的**。
 
-与 `tool-subagent` 有一处**有意的差异**：那个工具在会话组合时**快照**策略（`packages/subagent/tool-subagent/src/list-models.ts:84` 的 `policy` 就是组合那一刻捕获的），引擎每次 `dispatchsubagent` 调用现读 `current()`。真原因是**引擎没有每会话组合点**：工具在插件加载时注册一次，而 run 是会话起来之后才有的；快照一份就等于策略改动之后引擎一直按旧的那份判，而校验的对象必须是**这一次调用**的参数。
-
-**后果**：设置在会话中途改动之后，`list_subagent_models` 广告的是它组合时快照的策略、引擎执行的是现读的策略，两者不一致时会出现"**广告了却被拒**"——快照里已经删掉的 route 还在广告，调用它被引擎拒绝；反过来刚加上的 route 能执行却没人广告。两个消费者读的是同一个服务的同一个方法，差的只是读的时刻。
+与 `tool-subagent` 的差异现在只剩**关闭时的语义**：新版上游工具在设置关闭或服务未挂载时仍允许显式指定“当前父级 route”，本插件保持原来的更严格策略，显式指定一律拒绝。两者都是每次调用现读 `allowedRoutes()`；设置在会话中途改动后，下一次 `dispatchsubagent` 立即按新设置判。
 
 ## 模型看得见的两个工具
 
@@ -206,11 +204,40 @@ const plain = await dispatchsubagent('and summarize this')   // 沿用当前会�
 
 ## 验证
 
+### 阶段 12：适配 DSH 0.3.0-rc.2
+
+本次把插件从 DSH 0.2.1 的 API 线迁到当前运行的 DSH 0.3.0-rc.2：
+
+- `package.json` 增加 `engines.dsh: "^0.3.0-rc.2"`，并更新 `@deepseek-ai/*` 的 peer/dev 版本；
+  开发环境改为独立 workspace（不再依赖 DSH 仓库根的 tsconfig paths）。
+- 生成 PTC 程序正文时按 `ptcRuntime.programFormat` 选择入口语句：函数体保留顶层 `return`，
+  scoped REPL/REPL/Script 使用末尾表达式；`ptcRuntime.resolve` 设置 `discardCompletion: true`。
+- `startActivation` 改为顶层 `prompt` / `parent` / `agentOptions`；模型选择读取
+  `ctx.subagentModelSelection.allowedRoutes()`。
+- 工作目录从 `sandboxPolicy.resolve()` / `workingDirectory` 读取，不再固化在 `Session.header.cwd`。
+- 客户端按 React 19 类型编译，`ui-*` 包改从 `/client` 引用，并重新构建 `lib/client.js`。
+- host 半边打成 `lib/host.js`，bundle patch 指向它；`lib/host.js` 与 `lib/client.js` 一起提交。
+- 两份 fixture 改用 `@deepseek-ai/dsh-session-store` + `session-data-persisted` + `tool-registry-native`，
+  测试 Agent 改走 `createLiveSession` 与 AgentRegistry 的 `enter`/`announce` 测试路径。
+
+阶段 12 本机验证结果：
+
+```
+pnpm run typecheck                              exit 0
+pnpm run test                                   tests 107 / pass 107 / fail 0
+pnpm run build                                  lib/host.js 66.1kb + lib/client.js 15.4kb
+node --import tsx/esm tests/loader-driver.ts tests/fixtures/cordis.yml   LOADER_SMOKE_OK
+```
+
+`cordis-confined.yml` 在本机无法运行：macOS 沙箱里 `sandbox-exec` 以 `sandbox_apply: Operation not permitted`
+拒绝 workspace-write（环境限制，非插件逻辑）。执行 loader-driver 时本机没有 `python` 命令，验证用了临时 PATH
+下的 `python → python3` 包装；测试代码本身沿用原来的 `python` 调用。
+
 ### 阶段 11 的改动：上游把 `SubagentRuntime.start` 换成了 `startActivation`
 
 阶段 9 之后上游重构了子 agent 执行缝（`3d852a1cea refactor(subagent): unify local and external activation lifecycles`）：`ctx.subagents.start(provider, request)` 整个消失，改成 `startActivation(spec)`，`SubagentRun` 换成 `SubagentActivation`。本插件因此**在运行时**是坏的——`dispatchsubagent` 撞 `TypeError`，而两份 fixture 连插件都激活不了（`@deepseek-ai/dsh-subagent` 同时新增了 `workingDirectory` 注入）。阶段 11 修掉这两处并重跑了两档：
 
-- `dispatchsubagent` 改用 `startActivation({ provider, label, request, signal, delivery })`。**`delivery` 只能是 `'caller'`**：`'parent'` 会把子 agent 的结果通知给发起的主 agent，而 design.md §5.1 / §6.4 排除的正是它（结果只经 PTC 控制通道回程序，`report` 是唯一的内容通道）。`label` 是新增的必填项，取 prompt 首行——规则与 job 标签同源，抽在 `host/label.ts`。
+- `dispatchsubagent` 改用 `startActivation({ provider, label, ...task, signal, delivery })`（阶段 12 起任务字段直接在顶层，不再嵌套 `request`）。**`delivery` 只能是 `'caller'`**：`'parent'` 会把子 agent 的结果通知给发起的主 agent，而 design.md §5.1 / §6.4 排除的正是它（结果只经 PTC 控制通道回程序，`report` 是唯一的内容通道）。`label` 是新增的必填项，取 prompt 首行——规则与 job 标签同源，抽在 `host/label.ts`。
 - 两份 fixture 各补一行 `@deepseek-ai/dsh-working-directory`（base bundle 也是不带 config 这样挂的，`packages/bundle/base/cordis.patch.yml:161`）。
 - B13 那条 `argsTruncated` 期望是阶段 9 改读取路径时机械扩展出来的：新增的第 7 条 `report` 报的是驱动要读的四个值（其中 `Object.getOwnPropertyNames(globalThis)` 在 vm context 里有 75 项），整段 JSON 远超预览上界，所以它**本来就该**是 `true`。现在这条断言同时钉住"短实参不动"与"长实参带上有界标记"。
 
@@ -223,15 +250,17 @@ cd C:\workspace\Tool\deepseek-harness\Workspace\ExecutionEngine
 pnpm run typecheck
 pnpm run test
 pnpm run build
+node --check lib/host.js
 node --check lib/client.js
 # 阶段 6 附加：bundle 里必须有模块 id 与 locale 键
 Select-String -Path lib\client.js -Pattern 'dsh-execution-engine','view.panel','action.cancel'
 ```
 
-判据：前四条 exit 0，`pnpm run test` 全绿（当前 106 条），最后一条三个模式都命中。
+判据：前几条 exit 0，`pnpm run test` 全绿（阶段 12 时 107 条），最后一条三个模式都命中。
 
-**纪律**：`lib/client.js` 虽然已进版本库，但它**不会自己更新**——改了 `client/` 必须重跑 `pnpm run build` 并把
-`lib/client.js` 一起提交，否则装到的人拿到的是陈旧面板。本地路径装法直接吃工作树，会把这个问题掩盖掉；git 装法吃的是提交里的那一份。
+**纪律**：`lib/host.js` 与 `lib/client.js` 虽然已进版本库，但它们**不会自己更新**——改了 `host/` 或 `client/`
+必须重跑 `pnpm run build` 并把两个产物一起提交，否则装到的人拿到的是陈旧代码。本地路径装法直接吃工作树，会把这个问题掩盖掉；
+git 装法吃的是提交里的那一份。
 
 **本会话的 A 档真实输出**（阶段 11 执行时）：
 
@@ -336,16 +365,9 @@ pnpm dsh web --patch Workspace/ExecutionEngine/execution-engine.cordis.yml --hos
 ## 已知限制
 
 - **仓库级 keyless 快照没产出（迁移欠账）**：`snapshots/AGENTS.md` 要求每个被测进程经 `dsh` CLI + 一个 shipped profile（+ 可选 scenario patch）启动，而用户虽然能把它装成 profile bundle，它却仍**不是随产品出货的 shipped profile**（`packages/bundle/web-app` 里没有它），录制还要 key、产物要落 `snapshots/`——都在本插件的改动范围之外。本插件因此用**自己的 golden 断言**（`tests/sdk-text.spec.ts` 把 `.d.ts` 渲染文本逐字钉住）顶上，模型可见的三处（两个工具的 schema 与结果文本、`execution-engine-sdk` 段）都还没有仓库级录制会话。这一笔随**迁移**还：迁移后插件进了 shipped profile，那一次 PR 才录得出来（见「搬进 `packages/` 时要做什么」第 11 条）。
-- **profile 安装副本里的 host 行只在源码启动的 `dsh` 下加载得起来**：那条行是 `./host/index.ts`。它能被加载**只在 `dsh web`
-  以 `node --import tsx/esm apps/cli/src/bin.ts` 源码启动时**成立——Node 的**内建类型剥离拒绝 `node_modules` 下的 `.ts`**
-  （`ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`），而 profile 的安装副本就在 `node_modules/` 下。所以**打包 / 发布版 `dsh`
-  （纯 node 启动、没有 tsx）加载不了 profile 安装副本里的 host 行**：这条行 import 失败后**没有 fiber**
-  （`vendor/loader/src/config/entry.ts`），而 `@deepseek-ai/dsh-client-modules` 会跳过没有 fiber 的行
-  （`packages/client/modules/src/index.ts`）——于是 **host 与客户端半边一起消失**：`run_program` / `cancel_program` 不注册、
-  两条 route 不注册、**面板也不会被 serve**，整个插件在 GUI 里不存在，只在启动期留下一条 `warning: … failed to import`
-  （这行不在 `requiredStartupEntryIds` 里，所以不致命）。要支持打包版，后续得把 host 半边也打成 `lib/host.js` 并把行名指过去，
-  那是另一次改动。**注意**：这与"`lib/client.js` 缺失"是两种不同的失败——后者在构造期抛 `MissingClientBundleError` 而
-  `modules` 是 required 行，**整个 `dsh web` 起不来**。
+- **profile 安装副本依赖构建产物**：bundle 的 host 行是 `./lib/host.js`，客户端导出是 `./lib/client.js`。两者都已进版本库；
+  改了 `host/` 或 `client/` 必须重跑 `pnpm run build` 并一起提交。缺少 `lib/host.js` 时 host 半边与客户端注册一起静默消失；
+  缺少 `lib/client.js` 时 `@deepseek-ai/dsh-client-modules` 在构造期抛 `MissingClientBundleError`，整个 `dsh web` 起不来。
 - **bundle patch 与 `--patch` 插的是同一个行 id `execution-engine-host`**，而 `--patch` 层最后应用、后者胜 → **装了 bundle
   却仍带 `--patch` 启动时，跑的是工作树那一份、bundle 静默不生效**（两份代码不一致时尤其难查）。自查：
 
@@ -354,8 +376,8 @@ pnpm dsh web --patch Workspace/ExecutionEngine/execution-engine.cordis.yml --hos
   ```
 
   出现两行即双挂载（实测 `--profile eetest --dump-config --patch …` 会打印两条：先 bundle 那份、后 `--patch` 那份）。
-- **显式指定子 agent 模型是部署能力，不是程序能力**：`allowedModels` 由用户设置维护、服务由 web-app bundle 挂。策略缺席、没开启或清单为空时，程序的 `dispatchsubagent(p, { provider, model })` 一律被拒（消息里 `available routes: (none)`）——引擎**没有**"没有策略就放行"的回落，那会把"部署授权"重新变成"调用方自己说了算"。
-- **`assertAllowedRoute` 把"缺席 / 未开启 / 空清单"归一成同一个空清单是故意的**：三者在引擎这一侧的后果完全相同——没有授权任何可选路由，拒绝消息一律是 `available routes: (none)`。其中 `enabled && allowedModels.length === 0` 这一路在**生产里不可达**：`subagent-model-selection-settings` 在加载与写入两侧都拒这种取值（`packages/subagent/tool-subagent/src/model-selection-settings.ts:92-97`）。保留它是因为引擎读的是 `ctx.get('subagentModelSelection')` 拿到的实现，不代上游断言"这条不会出现"。
+- **显式指定子 agent 模型是部署能力，不是程序能力**：`allowedModels` 由用户设置维护、服务由 web-app bundle 挂。服务缺席、设置未开启或清单为空时，程序的 `dispatchsubagent(p, { provider, model })` 一律被拒（消息里 `available routes: (none)`）——引擎**没有**"没有策略就放行"的回落，那会把"部署授权"重新变成"调用方自己说了算"。
+- **`assertAllowedRoute` 把 `undefined`（缺席/未开启）与空数组归一成同一个空清单是故意的**：两者在引擎这一侧的后果完全相同——没有授权任何可选路由，拒绝消息一律是 `available routes: (none)`。设置启用但路由列表非法或为空时，当前的 `subagentModelSelection.allowedRoutes()` 会先抛 `INVALID_MODEL_SELECTION_SETTINGS`，拒绝经同一条 error 通道到程序。
 - **面板不可回放。** 数据走宿主侧累加器 + 轮询，不是会话事件：刷新页面要等下一拍（最多 1s）才恢复，而且看不到历史 run
   （累加器只留当前那一个）。`flow/*` 要落成 log-only 会话事件才能回放，那是另一量级的改动（要动 `SessionEventMap` 与持久化）。
 - **`report` 每条一次模型调用**，额度不由引擎管——报什么、报几次由程序自己掌握（攒到阶段边界再报是程序该有的纪律）。

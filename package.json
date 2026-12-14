@@ -4,6 +4,10 @@
   "version": "0.1.0",
   "description": "把长任务的中段执行变成一段程序：后台跑 TypeScript 程序，派子 agent、跑外部进程、单向汇报回发起会话，并带一个可观察的 GUI 面板。",
   "type": "module",
+  "engines": {
+    "dsh": "^0.3.0-rc.2",
+    "node": "^24.22.3 || >=26.13.1"
+  },
   "exports": {
     "./client": "./lib/client.js",
     "./package.json": "./package.json"
@@ -25,18 +29,62 @@
   ],
   "scripts": {
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.client.json",
-    "build": "node build/build-client.mjs",
+    "build": "node build/build-host.mjs && node build/build-client.mjs",
+    "build:host": "node build/build-host.mjs",
+    "build:client": "node build/build-client.mjs",
     "test": "node --test --test-isolation=none \"tests/*.spec.ts\""
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "^4.0.5-alpha.1",
-    "@deepseek-ai/dsh-llm": "^0.2.1-alpha.1",
-    "@deepseek-ai/dsh-subprocess": "^0.2.1-alpha.1",
-    "@deepseek-ai/dsh-tools": "^0.2.1-alpha.1",
-    "@deepseek-ai/schemastery": "^3.18.5-alpha.1"
+    "@deepseek-ai/cordis": "^4.2.0",
+    "@deepseek-ai/dsh-llm": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-subprocess": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.2",
+    "@deepseek-ai/schemastery": "^3.20.0"
   },
   "devDependencies": {
-    "@types/react": "18.3.31",
-    "esbuild": "0.25.12"
+    "@deepseek-ai/cordis": "^4.2.0",
+    "@deepseek-ai/dsh-agent": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-agent-loop-testkit": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-app-boot": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-connection": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-locale": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-store": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-conversation": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-renderer": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-session": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-client-ui-slots": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-credentials-local": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-fs-local": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-jobs": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-jobs-local": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-llm": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-ptc-runtime": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-ptc-runtime-node": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-sandbox": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-sandbox-local": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-sandbox-policy": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-session": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-session-data-persisted": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-session-projection": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-session-store": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-subagent": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-subprocess": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-subprocess-local": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-system-prompt": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-tool-registry-native": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-tool-subagent": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.2",
+    "@deepseek-ai/dsh-working-directory": "^0.3.0-rc.2",
+    "@deepseek-ai/schemastery": "^3.20.0",
+    "@types/js-yaml": "^4.0.9",
+    "@types/node": "^22.20.1",
+    "@types/react": "~19.3.2",
+    "@types/react-dom": "~19.3.0",
+    "esbuild": "0.25.12",
+    "js-yaml": "^4.3.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsx": "^4.23.13",
+    "typescript": "^6.0.3"
   }
 }

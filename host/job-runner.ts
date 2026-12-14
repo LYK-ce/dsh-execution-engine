@@ -321,7 +321,11 @@ function emitFlow(ctx: Context, emit: () => void): void {
   try {
     emit()
   } catch (error: unknown) {
-    ctx.logger.warn(`execution-engine: a flow/* listener threw: ${renderThrown(error)}`)
+    // Cordis 4 的 emit 会跑完全部监听器，把同步异常收成一个 AggregateError；
+    // 逐项记录，避免只看到 "one or more listeners failed" 而丢掉真正的原因。
+    for (const cause of error instanceof AggregateError ? error.errors : [error]) {
+      ctx.logger.warn(`execution-engine: a flow/* listener threw: ${renderThrown(cause)}`)
+    }
   }
 }
 

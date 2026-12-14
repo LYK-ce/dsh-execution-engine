@@ -172,10 +172,18 @@ export async function runProgram(deps: RunProgramDeps, request: RunProgramReques
     trace: createTraceBinding(request.trace),
   })
   try {
-    const program = guestSource({ program: request.code, tmpDir, cwd: request.cwd })
+    const program = guestSource({
+      program: request.code,
+      tmpDir,
+      cwd: request.cwd,
+      programFormat: deps.ptcRuntime.programFormat,
+    })
     const result = await deps.ptcRuntime.run(deps.ptcRuntime.resolve({
       program,
       bindings: [{ global: 'flow', functions: external.functions }],
+      // 返回值从设计上就不交付给任何人；不丢弃完成值会让非 JSON/超大返回值
+      // 把一个成功跑完的程序误判成 invalid-output / output-limit。
+      discardCompletion: true,
       cwd: request.cwd,
       timeoutMs: null,
       ...request.sandboxPolicy === undefined ? {} : { sandboxPolicy: request.sandboxPolicy },

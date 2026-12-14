@@ -12,7 +12,7 @@ import type {
   SubagentRuntime,
 } from '@deepseek-ai/dsh-subagent'
 import { createSubagentBindings } from '../host/subagent-binding.ts'
-import type { SubagentModelSelection } from '../host/subagent-binding.ts'
+import type { SubagentModelRoute, SubagentModelSelection } from '../host/subagent-binding.ts'
 
 /** 一次脚本化 `startActivation` 收到的请求摘录；归属、prompt、交付策略与显式路由断言比对的就是这几项。 */
 interface StartRecord {
@@ -51,6 +51,7 @@ function activationOf(
 ): SubagentActivation {
   return {
     childId: 'scripted-child' as unknown as SessionId,
+    name: 'scripted-child',
     result: Promise.resolve(result),
     dispose,
   }
@@ -68,12 +69,12 @@ function scriptedSubagents(next: (record: StartRecord) => SubagentActivation): F
       const record: StartRecord = {
         provider: spec.provider,
         label: spec.label,
-        prompt: spec.request.prompt,
-        parent: spec.request.parent,
+        prompt: spec.prompt,
+        parent: spec.parent,
         signal: spec.signal,
         delivery: spec.delivery,
-        agentOptions: spec.request.agentOptions,
-        hasAgentOptions: Object.hasOwn(spec.request, 'agentOptions'),
+        agentOptions: spec.agentOptions,
+        hasAgentOptions: Object.hasOwn(spec, 'agentOptions'),
       }
       starts.push(record)
       return Promise.resolve(next(record))
@@ -83,16 +84,14 @@ function scriptedSubagents(next: (record: StartRecord) => SubagentActivation): F
 }
 
 /**
- * 一份固定的路由策略。默认开启并列出给定 route——`enabled` / 空清单两支由用例自己传。
- * @param allowedModels - 允许显式选择的路由。
- * @param enabled - 策略是否开启。
- * @returns 每次调用都交回同一份策略的访问器。
+ * 一份固定的允许路由。`undefined` 与空清单是两种不同输入，用例分别覆盖。
+ * @param allowedModels - 允许显式选择的路由，或服务缺席/未开启时的 `undefined`。
+ * @returns 每次调用都交回同一份结果的访问器。
  */
 function selectionOf(
-  allowedModels: readonly { provider: string; model: string }[],
-  enabled = true,
+  allowedModels: readonly SubagentModelRoute[] | undefined,
 ): () => SubagentModelSelection {
-  return () => ({ enabled, allowedModels })
+  return () => allowedModels
 }
 
 /** 本 spec 的样例 route；`MODEL_SELECTION` 与它一致。 */
@@ -299,10 +298,9 @@ test('route 不在清单里时抛，且消息列出可用 route', async () => {
  * 策略服务缺席、没开启、清单为空是同一件事——这个部署没有授权任何路由，一律拒绝显式指定
  * （phase8-plan §3.2、§10 Q1）。消息里的 `(none)` 就是这个事实。
  */
-test('策略缺席 / 未开启 / 空清单都拒绝显式指定', async () => {
+test('策略缺席（含未开启） / 空清单都拒绝显式指定', async () => {
   const cases: Array<{ readonly label: string; readonly accessor: () => SubagentModelSelection | undefined }> = [
     { label: 'absent', accessor: () => undefined },
-    { label: 'disabled', accessor: selectionOf([ROUTE], false) },
     { label: 'empty', accessor: selectionOf([]) },
   ]
   for (const { label, accessor } of cases) {
@@ -320,10 +318,10 @@ test('策略缺席 / 未开启 / 空清单都拒绝显式指定', async () => {
 /** 策略是每次调用现读的访问器：run 期间的策略变化立刻生效（phase8-plan §9 R2 的差异）。 */
 test('策略每次调用现读，改掉之后同一次 run 内的下一次派发按新策略判', async () => {
   const fake = scriptedSubagents(() => activationOf({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }))
-  let selection: SubagentModelSelection | undefined = { enabled: true, allowedModels: [ROUTE] }
+  let selection: SubagentModelSelection = [ROUTE]
   const bindings = bindingsFor({ subagents: fake.runtime, modelSelection: () => selection })
   await dispatch(bindings, 'p', { provider: ROUTE.provider, model: ROUTE.model })
-  selection = { enabled: true, allowedModels: [] }
+  selection = []
   const failure = await failureOf(bindings, 'p', { provider: ROUTE.provider, model: ROUTE.model })
   assert.match(failure.message, /available routes: \(none\)/)
   assert.equal(fake.starts.length, 1, 'only the call made while the route was allowed may start')
@@ -403,6 +401,7 @@ test('result 的拒绝原样上抛', async () => {
   const runtime = {
     startActivation: () => Promise.resolve({
       childId: 'child' as unknown as SessionId,
+      name: 'child',
       result: Promise.reject(new Error('provider blew up')),
       dispose: () => Promise.resolve(),
     }),
@@ -481,6 +480,7 @@ test('信号中止后 result 不 settle：抛中止原因并 dispose', async () 
   let disposed = 0
   const fake = scriptedSubagents(() => ({
     childId: 'scripted-child' as unknown as SessionId,
+    name: 'scripted-child',
     result: new Promise<SubagentResult>(() => {}),
     dispose: () => { disposed += 1; return Promise.resolve() },
   }))

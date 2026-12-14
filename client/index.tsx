@@ -13,7 +13,7 @@ import type { ExecutionEngineKey } from './locale.ts'
 import { ExecutionEnginePanel } from './panel.tsx'
 import type { CancelOutcome, ExecutionEngineInjected, PanelSnapshot, RunSource } from './panel.tsx'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** 执行引擎面板的文案。 */
     'execution-engine': ExecutionEngineKey

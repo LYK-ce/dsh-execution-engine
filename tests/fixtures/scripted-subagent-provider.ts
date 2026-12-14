@@ -46,14 +46,13 @@ export const FAILURE_DIAGNOSTIC = 'scripted subagent failure requested by the pr
  * 脚本化 provider 声明的 start 期能力。`agentOptions` 必须为真：阶段 8 起 `dispatchsubagent`
  * 会把程序指定的路由包成 `agentOptions` 转发下来，而 service 的 `assertCapabilities`
  * （`packages/subagent/subagent/src/index.ts:641-643`）会按能力位拒绝——不声明它，B15 连请求都收不到。
- * 其余能力仍然不声明：这个替身不实现输出 schema、深度上限、工具过滤与人设。
+ * 其余能力仍然不声明：这个替身不实现输出 schema、独立 preset 与深度上限。
  */
 const CAPABILITIES: SubagentCapabilities = {
   agentOptions: true,
+  agentPreset: false,
   outputSchema: false,
   depthLimit: false,
-  toolFilter: false,
-  persona: false,
 }
 
 /** 一次脚本化 `start` 收到的归属、prompt 与路由。 */

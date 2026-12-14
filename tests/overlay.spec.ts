@@ -1,6 +1,5 @@
-// 本目录不自足：`js-yaml` 与 `typescript` 不在本包的依赖里，靠 Node 的解析往上走到父
-// checkout 的 node_modules；`host/*.ts` 的 `@deepseek-ai/*` 也靠父仓库 tsconfig 的 paths。
-// package.json 故意不声明它们——本目录是父仓库里的 workspace，不是可独立 clone 的包。
+// 本包是独立 workspace：`js-yaml`、`typescript` 与 `@deepseek-ai/*` 都来自本包的
+// devDependencies，不依赖父 checkout 的 node_modules 或 tsconfig paths。
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
@@ -83,7 +82,7 @@ test('overlay 是一层只有 insert 的 patch，带一条锚定得住的相对�
   assert.equal(rows.length, 1, 'the overlay must insert exactly one row')
   const row = rows[0] as PatchRow
   assert.equal(row.id, 'execution-engine-host')
-  assert.equal(row.name, './host/index.ts')
+  assert.equal(row.name, './lib/host.js')
 
   // 只有 ./ 与 ../ 开头的行名会被 anchorInsertedPluginNames 改写成 patch 文件所在目录的 file:// URL。
   assert.ok(

@@ -12,6 +12,7 @@
  */
 
 import { stripTypeScriptTypes } from 'node:module'
+import type { PtcProgramFormat } from '@deepseek-ai/dsh-ptc-runtime'
 import { GUEST_SOURCE } from './guest-source.ts'
 
 /** vm 内编译用户程序时使用的虚拟文件名；栈里的行号以它为准。 */
@@ -33,6 +34,12 @@ export interface GuestProgramRequest {
   readonly tmpDir: string
   /** 本次 run 的工作目录；文件助手的包含边界之一。 */
   readonly cwd: string
+  /**
+   * PTC 提供方的程序格式。只有 async 函数体（`function-body`）能接受顶层
+   * `return`；scoped REPL、REPL 与 Script 用末尾表达式作为入口。默认按旧的
+   * 函数体形态生成，保持独立测试与旧提供方兼容。
+   */
+  readonly programFormat?: PtcProgramFormat
 }
 
 /**
@@ -53,18 +60,23 @@ export function stripUserProgram(program: string): string {
 /**
  * 把固定外壳、run 常量与用户程序拼成交给 `ctx.ptcRuntime` 的程序正文。
  *
- * 正文末尾引用 PTC 绑定命名空间 `flow`（见 `engine.ts` 的 `bindings`）。PTC 的 async 函数构造器
- * 还注入 `console` 与错误类，但它们**不进程序的能力面**：程序侧没有 console（`host/guest-source.ts`）。
+ * 正文末尾引用 PTC 绑定命名空间 `flow`（见 `engine.ts` 的 `bindings`）。入口语句按提供方的
+ * `programFormat` 生成：函数体用顶层 `return`，其他格式用末尾表达式（顶层 `return` 在那里是
+ * 语法错误）。PTC 的 async 函数构造器还注入 `console` 与错误类，但它们**不进程序的能力面**：
+ * 程序侧没有 console（`host/guest-source.ts`）。
  * @param request - 用户程序与本次 run 的两个常量。
  * @returns 完整的程序正文。
  */
 export function guestSource(request: GuestProgramRequest): string {
+  const entry = (request.programFormat ?? 'function-body') === 'function-body'
+    ? 'return await __dshRunProgram(flow, __dshUserProgram, { tmpDir: __dshTmpDir, cwd: __dshCwd });'
+    : 'await __dshRunProgram(flow, __dshUserProgram, { tmpDir: __dshTmpDir, cwd: __dshCwd });'
   return [
     GUEST_SOURCE,
     `const __dshTmpDir = ${JSON.stringify(request.tmpDir)};`,
     `const __dshCwd = ${JSON.stringify(request.cwd)};`,
     `const __dshUserProgram = ${JSON.stringify(stripUserProgram(request.program))};`,
-    'return await __dshRunProgram(flow, __dshUserProgram, { tmpDir: __dshTmpDir, cwd: __dshCwd });',
+    entry,
     '',
   ].join('\n')
 }

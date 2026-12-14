@@ -99,3 +99,27 @@ test('组装后的正文能过 PTC 宿主的擦除器', () => {
   assert.ok(stripped.includes('const __dshUserProgram ='), 'the shell must survive the PTC strip step')
   assert.ok(stripped.includes('return await __dshRunProgram(flow,'), 'the entry call must survive the strip step')
 })
+
+/**
+ * Node PTC 默认已经是 scoped REPL（0.2.2-rc.5 起）；那里顶层 `return` 是语法错误，
+ * 入口必须改成末尾表达式，而函数体提供方仍保留 `return` 以交付完成值。
+ */
+test('非函数体格式的入口是不带顶层 return 的末尾表达式', () => {
+  for (const programFormat of ['scoped-repl', 'repl', 'script'] as const) {
+    const source = guestSource({
+      program: 'return 1',
+      tmpDir: '/tmp/run-1',
+      cwd: '/tmp',
+      programFormat,
+    })
+    assert.ok(source.includes('\nawait __dshRunProgram(flow,'), `${programFormat}: entry must be a final expression`)
+    assert.ok(!source.includes('\nreturn await __dshRunProgram(flow,'), `${programFormat}: top-level return is rejected`)
+  }
+  const functionBody = guestSource({
+    program: 'return 1',
+    tmpDir: '/tmp/run-1',
+    cwd: '/tmp',
+    programFormat: 'function-body',
+  })
+  assert.ok(functionBody.includes('\nreturn await __dshRunProgram(flow,'))
+})

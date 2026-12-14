@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import type { CSSProperties } from 'react'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { CSSProperties, ReactElement } from 'react'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 // 类型专用：'conversation.view' 的 SlotMap 行与会话作用域标准位必须在程序里。
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-session/client'
@@ -232,7 +232,7 @@ function lineWindow(total: number, current: number | null): LineWindow {
  * @param props - 框架给的运行时份额、注入面与 `t`。
  * @returns 面板元素。
  */
-export function ExecutionEnginePanel({ t, useRun, cancel }: ExecutionEnginePanelProps): JSX.Element {
+export function ExecutionEnginePanel({ t, useRun, cancel }: ExecutionEnginePanelProps): ReactElement {
   const snapshot = useRun(value => value)
   const [cancelling, setCancelling] = useState(false)
   const [failure, setFailure] = useState<string | undefined>(undefined)

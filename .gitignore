@@ -4,5 +4,6 @@ node_modules/
 # 本包刻意不放 prepare（git 装法不跑构建），所以产物必须进版本库；其余构建残渣仍然忽略。
 lib/*
 !lib/client.js
+!lib/host.js
 # run 临时目录（design.md §3.5）：建在会话工作目录下，硬崩溃时可能残留。
 .execution-engine/

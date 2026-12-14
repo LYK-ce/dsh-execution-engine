@@ -16,10 +16,12 @@ import type { SandboxPolicyService } from '@deepseek-ai/dsh-sandbox-policy'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 // 仅类型：解析 `ctx.systemPrompt` 与 `ctx.jobs` 的服务声明。
 import type {} from '@deepseek-ai/dsh-system-prompt'
-// 仅类型：`ctx.get('subagentModelSelection')` 的服务声明与 `current()` 由它合并进来。
+// 仅类型：`ctx.get('subagentModelSelection')` 的服务声明与 `allowedRoutes()` 由它合并进来。
 // 走的是那个包的公开子路径，不是包根：策略服务有自己的入口
 // （packages/subagent/tool-subagent/package.json 的 `./model-selection-settings`）。
 import type {} from '@deepseek-ai/dsh-tool-subagent/model-selection-settings'
+// 仅类型：`ctx.get('workingDirectory')` 的服务声明。
+import type {} from '@deepseek-ai/dsh-working-directory'
 import { CANCEL_PATH, STATE_PATH } from '../shared/protocol.ts'
 import {
   DEFAULT_PROCESS_TIMEOUT_MS,
@@ -108,7 +110,12 @@ export function apply(ctx: Context, config: Config): void {
   const authorityOf = (exec: ToolRunContext): RunAuthority => {
     const session = exec.agent?.session
     const policy = sandboxPolicy?.resolve(session === undefined ? {} : { session })
-    const cwd = session?.header.cwd ?? policy?.workspaceRoot
+    // `Session.header.cwd` 是会话原始项目目录；当前目录由 workingDirectory 服务维护，
+    // `sandboxPolicy.resolve()` 已优先读取它。没有策略服务时再用 workingDirectory 读取。
+    const cwd = policy?.workspaceRoot
+      ?? (session === undefined
+        ? undefined
+        : ctx.get('workingDirectory')?.get(session) ?? session.header.cwd)
     if (cwd === undefined) {
       throw new Error(
         'execution-engine: run_program needs a working directory; mount sandboxPolicy or call it from an agent session',
@@ -146,10 +153,10 @@ export function apply(ctx: Context, config: Config): void {
       timeouts,
       subagentProvider,
       // 子 agent 的显式模型路由授权来自**同一份**部署策略（phase8-plan §3.1）：不做快照，
-      // 每次调用现读 `current()`，所以 run 期间的策略变化立刻生效（§9 R2）。
+      // 每次调用现读 `allowedRoutes()`，所以 run 期间的设置变化立刻生效（§9 R2）。
       // 策略服务不在 `inject` 里，理由与 `connection` 同一条——它是 web-app bundle 挂的
       // 部署特性，缺席只该让"显式指定路由"被拒，不该让整个引擎不注册。
-      modelSelection: () => ctx.get('subagentModelSelection')?.current(),
+      modelSelection: () => ctx.get('subagentModelSelection')?.allowedRoutes(),
       warn: (message) => { ctx.logger.warn(message) },
     },
     request,

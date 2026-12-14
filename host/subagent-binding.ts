@@ -32,17 +32,12 @@ export interface SubagentModelRoute {
 }
 
 /**
- * 本部署允许显式指定的子 agent LLM 路由清单（`ctx.subagentModelSelection.current()` 的读取结果）。
+ * 本部署当前允许显式指定的子 agent LLM 路由（`ctx.subagentModelSelection.allowedRoutes()` 的读取结果）。
  *
- * `undefined`（服务缺席）表示这个部署没有授权来源，显式指定一律拒绝——放行会把"部署说了算"
- * 重新变成"调用方说了算"（phase8-plan §3.2、§10 Q1）。
+ * `undefined` 表示服务缺席或设置未开启；按本插件的原有策略，显式指定一律拒绝——
+ * 放行会把"部署说了算"重新变成"调用方说了算"（phase8-plan §3.2、§10 Q1）。
  */
-export interface SubagentModelSelection {
-  /** 策略是否开启；关闭时清单里的路由一条都不算数。 */
-  readonly enabled: boolean
-  /** 允许显式选择的路由；同一对 provider/model 至多一条。 */
-  readonly allowedModels: readonly SubagentModelRoute[]
-}
+export type SubagentModelSelection = readonly SubagentModelRoute[] | undefined
 
 /** `createSubagentBindings` 需要的外部依赖、本次 run 的权威与取消信号。 */
 export interface SubagentBindingOptions {
@@ -128,14 +123,12 @@ async function runSubagent(options: SubagentBindingOptions, request: SubagentReq
     // 归属就是这一个入参：provider 从它派生子 agent 的会话 lineage 与工作目录。
     // `agentOptions` 只在程序显式指定了路由时出现：省略它才是"继承父 agent"（phase8-plan §0 B），
     // 合并语义归 `packages/subagent/subagent/src/child-agent.ts:99-120`。
-    request: {
-      prompt: [{ type: 'text', text: request.prompt }],
-      parent: options.parent,
-      ...request.route === undefined
-        ? {}
-        : { agentOptions: { provider: request.route.provider, model: request.route.model } },
-    },
-    // 取消归 spec，不在 request 里（`SubagentActivationSpec.signal`）。
+    prompt: [{ type: 'text', text: request.prompt }],
+    parent: options.parent,
+    ...request.route === undefined
+      ? {}
+      : { agentOptions: { provider: request.route.provider, model: request.route.model } },
+    // 取消归 spec（`SubagentActivationSpec.signal`）。
     signal: options.signal,
     // `'caller'` 不是随手选的一个值：`'parent'` 会把子 agent 的结果通知给发起的主 agent，而
     // design.md §5.1 / §6.4 排除的正是它——结果只经 PTC 控制通道回程序，`report` 是唯一的内容通道。
@@ -276,15 +269,15 @@ const MAX_LISTED_ROUTES = 12
  * 不是请求校验，见 `list-models.ts:92-93`），**也不查 provider 的能力位**——
  * `ctx.subagents.start` 自己会拒（`packages/subagent/subagent/src/index.ts:641-643`），
  * 再加一道只是重复。
- * @param selection - 本次调用现读的策略；`undefined` 表示部署没有挂策略服务。
+ * @param selection - 本次调用现读的允许路由；`undefined` 表示服务缺席或设置未开启。
  * @param route - 程序显式指定的路由。
  * @throws 策略缺席、没有开启、清单为空，或这条 route 不在清单里。
  */
 function assertAllowedRoute(selection: SubagentModelSelection | undefined, route: SubagentModelRoute): void {
-  // 缺席、关掉、空清单折成同一件事：这个部署没有授权任何可选路由，三者对调用方的后果完全相同。
-  // 其中 `enabled && allowedModels.length === 0` 在生产里不可达（`model-selection-settings` 加载与写入
-  // 两侧都拒），保留它只是不代 `ctx.get` 拿到的实现断言"这条不会出现"。
-  const allowed = selection === undefined || !selection.enabled ? [] : selection.allowedModels
+  // 缺席、关掉、空清单折成同一件事：这个部署没有授权任何可选路由。
+  // 注意：新版上游 subagent 工具在设置关闭时只允许父 route；
+  // 本插件保留原来的更严格策略，显式指定一律拒绝。
+  const allowed = selection ?? []
   if (allowed.some(candidate => candidate.provider === route.provider && candidate.model === route.model)) return
   throw new Error(
     `dispatchsubagent: child LLM route "${route.provider}/${route.model}" is not allowed for this Session; `

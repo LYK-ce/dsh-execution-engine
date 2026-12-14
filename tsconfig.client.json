@@ -1,39 +1,33 @@
 {
-  // 浏览器半边单独一个 program：host 与 client 两半会用不同的服务合并同一个 cordis Context 键，
-  // 一个 program 里放不下两边——这也是仓库把 tsconfig.host.json 与 tsconfig.client.json 分开的原因。
-  //
-  // 引入 vendor/cordis 让 TS 走它的产物；client/index.tsx 只 import type { Context }。
-  //
-  // shared/ 与 client/ 同属浏览器半边：`shared/protocol.ts` 是两条路由两侧共用的线格式，
-  // 它没有 `@deepseek-ai/*` import，所以两个 program 都能放（Blackboard 的 include 同形）。
-  "extends": "../../tsconfig.base.client.json",
+  // 浏览器半边单独一个 program：host 与 client 两半会用不同的服务合并同一个
+  // cordis Context 键，一个 program 里放不下两边。
+  // 独立 workspace 从 node_modules 解析已发布的 @deepseek-ai/* 类型。
   "compilerOptions": {
+    "target": "es2024",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
     "composite": false,
     "incremental": false,
     "noEmit": true,
-    "lib": ["es2024", "dom", "dom.iterable"]
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": true,
+    "verbatimModuleSyntax": false,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "types": [],
+    "lib": ["es2024", "dom", "dom.iterable", "esnext.disposable"]
   },
   "include": [
     "shared/**/*.ts",
     "client/**/*.ts",
     "client/**/*.tsx"
-  ],
-  "references": [
-    { "path": "../../vendor/cordis" },
-    // 与 Blackboard 同一份引用表：这些包的类型产物就是客户端半边的编译环境（它们的源码要
-    // CSS Modules 环境，本目录不打包 CSS）。列表照 client/index.tsx 与 client/panel.tsx 真正
-    // 用到的声明来：`ctx.locale`、`conversation.view` 的 SlotMap 行、会话作用域标准位、四个份额。
-    //
-    // 分面的包（同一个包有 host 与 client 两个 program）**必须引它的 client 叶子**，不能引包目录：
-    // 包目录下是 solution-only 的根（`files: []` + 两条 leaf 引用），引用它必然 TS6306
-    // （Referenced project must have setting "composite": true），而 0.2.1 起
-    // tsc 会因此整个 program 都不检查——"面板编译不过"会伪装成"没有诊断"。
-    // ui-renderer / ui-session / ui-slots 是普通两入口 Client 插件、不拆面，它们的 tsconfig.json
-    // 本身就是 composite 叶子，所以照旧引目录。
-    { "path": "../../packages/client/locale/tsconfig.client.json" },
-    { "path": "../../packages/client/ui-conversation/tsconfig.client.json" },
-    { "path": "../../packages/client/ui-renderer" },
-    { "path": "../../packages/client/ui-session" },
-    { "path": "../../packages/client/ui-slots" }
   ]
 }

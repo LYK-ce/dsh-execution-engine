@@ -1,22 +1,23 @@
-# ExecutionEngine 阶段 0 的 overlay：只插一条 host 行。
+# ExecutionEngine 的 bundle overlay：只插一条 host 行。
 #
 # 一条行就够：@deepseek-ai/dsh-client-modules 按**行名**解析出最近的 package.json，
 # 读它的 dsh.client 与 exports["./client"]，再把 lib/client.js 作为动态客户端 bundle
 # serve 出去。所以同一个包不需要第二条行。
 #
 # 行名写相对路径：app-boot 的 anchorInsertedPluginNames 会把它锚成本文件所在目录的
-# file:// URL，换机器、换 checkout 位置都不用改。
+# file:// URL，换机器、换 checkout 位置都不用改。host 行指向构建产物 lib/host.js，
+# 因为 profile 安装副本位于 node_modules 下，打包版/纯 Node 的 dsh 不会执行那里的 .ts。
 #
-# 用法（源码启动的 dsh，host 半边直接跑 .ts）：
-#   pnpm dsh web --patch Workspace/ExecutionEngine/execution-engine.cordis.yml
-#
-# 这个文件同时是 package.json 的 `dsh.bundle.patch` 目标，所以
+# 用法：
+#   pnpm dsh web --patch <path>/execution-engine.cordis.yml
 #   pnpm dsh plugin --profile <profile> add <spec>
-# 也展开同一行。两条路线插的行 id 相同（execution-engine-host），而 --patch 最后应用——
+#
+# 两种路线插的行 id 相同（execution-engine-host），而 --patch 最后应用——
 # 同时用两者时跑的是被 --patch 指到的那一份，bundle 那份静默不生效（见 README「已知限制」）。
 #
-# 前置条件：先在本目录 pnpm install && pnpm run build。@deepseek-ai/dsh-client-modules
-# 按行名读到本包的 dsh.client 后会立刻读 lib/client.js，缺了它整个 dsh web 启动失败。
+# 前置条件：先在本目录 pnpm install && pnpm run build。构建同时产出 host 半边
+# lib/host.js 与客户端 bundle lib/client.js；@deepseek-ai/dsh-client-modules 缺了
+# lib/client.js 会让整个 dsh web 启动失败。
 - insert:
     - id: execution-engine-host
-      name: './host/index.ts'
+      name: './lib/host.js'

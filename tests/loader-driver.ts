@@ -73,11 +73,14 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { homedir, tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { boot, resolveConfigPath } from '@deepseek-ai/dsh-app-boot'
 import type { JobId, JobStatus, JobView } from '@deepseek-ai/dsh-jobs'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { MessageId, UserMessage } from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import type { FlowCallEndEvent, FlowCallStartEvent, FlowStartEvent } from '../host/flow-events.ts'
 import { PREVIEW_MAX_CHARS } from '../host/guest-source.ts'
 import { CANCEL_PATH, STATE_PATH } from '../shared/protocol.ts'
@@ -126,15 +129,36 @@ function textOf(result: { content: readonly { type: string; text?: string }[] })
   return result.content.filter(block => block.type === 'text').map(block => block.text).join('')
 }
 
+/**
+ * 与当前 DSH 源码的 `@deepseek-ai/dsh-agent-loop-testkit#registerTestAgent` 等价的测试注册：
+ * 以 startup 公告进入 AgentRegistry，并在调用方 scope 卸载时撤销。发布到 npm 的
+ * `dsh-agent-loop-testkit@0.3.0-rc.2` 尚未重新导出这个辅助函数，所以这里内联同样两步。
+ * @param scoped - 注册归属的上下文。
+ * @param agent - 已构造、尚未发布的 Agent 替身。
+ * @returns 可等待的 Cordis effect disposer。
+ */
+function registerTestAgent(scoped: Context, agent: Agent): ReturnType<Context['effect']> {
+  return scoped.effect(async function* () {
+    yield scoped.agents.enter(agent)
+    await scoped.agents.announce(agent, 'startup')
+  }, 'registerTestAgent()')
+}
+
 /** 调一次工具，返回工具结果本身（不做 isError 断言：好几条用例看的正是失败文本）。 */
-function callTool(name: string, args: unknown, owner?: Agent) {
-  return ctx.tools.execute({
+async function callTool(name: string, args: unknown, owner?: Agent) {
+  const batch = await ctx.tools.execute({
+    calls: [{
+      type: 'tool-call',
+      id: ToolCallId(`execution-engine-${name}-${String(++callSeq)}`),
+      name,
+      arguments: JSON.stringify(args),
+    }],
     signal: new AbortController().signal,
-    callId: ToolCallId(`execution-engine-${name}-${String(++callSeq)}`),
-    name,
-    arguments: args,
     ...owner === undefined ? {} : { agent: owner },
   })
+  const settled = batch.results[0]
+  assert.ok(settled !== undefined, 'one input call must settle with one result')
+  return settled.result
 }
 
 /**
@@ -155,7 +179,6 @@ function requireService<T>(service: T | undefined, label: string): T {
 const policyService = requireService(ctx.get('sandboxPolicy'), 'sandboxPolicy')
 const sandboxMode = policyService.resolve().mode
 
-const sessions = requireService(ctx.get('sessions'), 'the session store')
 const agents = requireService(ctx.get('agents'), 'the agent registry')
 
 /**
@@ -177,7 +200,7 @@ const panelApi = connection.createSharedFetchHandler('/api')
  */
 async function readPanelState(sessionId: string, since?: number): Promise<Response> {
   const query = `sessionId=${encodeURIComponent(sessionId)}${since === undefined ? '' : `&since=${String(since)}`}`
-  return await panelApi.fetch(new Request(`http://dsh.invalid${STATE_PATH}?${query}`))
+  return await panelApi.fetch(new Request(`http://dsh.invalid${STATE_PATH}?${query}`), connection.browserPeer)
 }
 
 /**
@@ -188,6 +211,7 @@ async function readPanelState(sessionId: string, since?: number): Promise<Respon
 async function cancelPanel(sessionId: string): Promise<Response> {
   return await panelApi.fetch(
     new Request(`http://dsh.invalid${CANCEL_PATH}?sessionId=${encodeURIComponent(sessionId)}`, { method: 'POST' }),
+    connection.browserPeer,
   )
 }
 
@@ -240,8 +264,16 @@ const inboxes = new WeakMap<Agent, UserMessage[]>()
  * @returns 发起者、它自己的 scope fiber，以及收件箱里挂着的消息（按投递顺序）。
  */
 async function makeAgent(label: string) {
-  const scope = ctx.plugin(() => {})
-  const session = sessions.create(undefined, { meta: { cwd: policyService.resolve().workspaceRoot } })
+  // 这个替换发起者的 scope 必须显式 inject 测试辅助函数要读的服务：
+  // Cordis 4 的同属性服务访问要求当前 fiber 声明 inject（ctx.get 才不要求）。
+  const scope = await ctx.plugin({
+    inject: ['sessions', 'sessionData', 'agents'],
+    apply() {},
+  })
+  const session = await createLiveSession(scope.ctx, {
+    id: SessionId(label),
+    meta: { cwd: policyService.resolve().workspaceRoot },
+  })
   const pending: UserMessage[] = []
   const agent = {
     id: session.id,
@@ -259,7 +291,7 @@ async function makeAgent(label: string) {
       },
     },
   } as unknown as Agent
-  await agents.register(agent)
+  await registerTestAgent(scope.ctx, agent)
   assert.equal(agents.get(session.id), agent, `${label}: the owner must be the registered instance`)
   inboxes.set(agent, pending)
   return { agent, scope, pending }
@@ -408,8 +440,13 @@ async function runToCompletion(code: string, owner: Agent = initiator): Promise<
  * @param output - 一次 run 的终态；`ProgramRun` 与 job 视图都有 `status`，两种都收。
  * @param label - 断言失败时的用例名。
  */
-function assertProgramSucceeded(output: { readonly status: JobStatus }, label: string): void {
-  assert.equal(output.status, 'completed', `${label}: the program did not complete (status ${output.status})`)
+function assertProgramSucceeded(output: { readonly status: JobStatus; readonly detail?: string }, label: string): void {
+  assert.equal(
+    output.status,
+    'completed',
+    `${label}: the program did not complete (status ${output.status}`
+    + `${output.detail === undefined ? '' : `, detail ${output.detail}`})`,
+  )
 }
 
 /**
@@ -454,17 +491,12 @@ async function waitForFiles(paths: readonly string[], timeoutMs: number): Promis
 }
 
 try {
-  assert.ok(
-    ctx.tools.schemas().some(tool => tool.name === 'run_program'),
-    'run_program is not registered',
-  )
-  assert.ok(
-    ctx.tools.schemas().some(tool => tool.name === 'cancel_program'),
-    'cancel_program is not registered',
-  )
+  const toolNames = ctx.tools.getAll().map(tool => tool.name)
+  assert.ok(toolNames.includes('run_program'), 'run_program is not registered')
+  assert.ok(toolNames.includes('cancel_program'), 'cancel_program is not registered')
   // 阶段 3 的模型面就是这两个：不给任何读取工具（phase3-plan §11 Q1 裁决丙）。
   assert.deepEqual(
-    ctx.tools.schemas().map(tool => tool.name).filter(name => name === 'job_output' || name === 'job_list' || name === 'job_kill'),
+    toolNames.filter(name => name === 'job_output' || name === 'job_list' || name === 'job_kill'),
     [],
     'the generic job tools must not be mounted: they would widen the model surface past design.md §6.4',
   )
@@ -487,11 +519,11 @@ try {
     { run: null, revision: 0, entries: [], reset: true },
     'a session that never ran a program must read as an empty panel',
   )
-  const missingSession = await panelApi.fetch(new Request(`http://dsh.invalid${STATE_PATH}`))
+  const missingSession = await panelApi.fetch(new Request(`http://dsh.invalid${STATE_PATH}`), connection.browserPeer)
   assert.equal(missingSession.status, 400, 'a state read without sessionId must be a 400')
   assert.equal((await readPanelState(neverRan, -1)).status, 400, 'since must be a non-negative safe integer')
   assert.equal(
-    (await panelApi.fetch(new Request(`http://dsh.invalid${CANCEL_PATH}`, { method: 'POST' }))).status,
+    (await panelApi.fetch(new Request(`http://dsh.invalid${CANCEL_PATH}`, { method: 'POST' }), connection.browserPeer)).status,
     400,
     'a cancel without sessionId must be a 400',
   )

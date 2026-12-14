@@ -18,11 +18,17 @@
 - id: tools
   name: '@deepseek-ai/dsh-tools'
 
+- id: tool-registry-native
+  name: '@deepseek-ai/dsh-tool-registry-native'
+
 - id: sessions
-  name: '@deepseek-ai/dsh-session'
+  name: '@deepseek-ai/dsh-session-store'
 
 - id: session-projection
   name: '@deepseek-ai/dsh-session-projection'
+
+- id: session-data
+  name: '@deepseek-ai/dsh-session-data-persisted'
 
 - id: sandbox-policy
   name: '@deepseek-ai/dsh-sandbox-policy'
